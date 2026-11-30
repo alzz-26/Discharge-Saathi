@@ -144,6 +144,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .bubble.speaking::after { content: ' 🔊'; }
 .bubble.good { background: var(--green-soft); color: var(--green); }
 .bubble.warn { background: var(--gold-soft); color: var(--gold-ink); }
+.bubble.wait { background: var(--bg-alt); color: var(--muted); font-style: italic; border: 2px dashed var(--gold-soft); }
 .bubble.err { background: var(--red-soft); color: var(--red); font-weight: 600; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 0 18px 12px; }
 .link { color: var(--indigo); font-size: 15px; }

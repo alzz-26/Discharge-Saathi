@@ -6,6 +6,7 @@ ANTHROPIC_API_KEY is set. With neither, every caller falls back to the built-in 
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 import httpx
@@ -46,6 +47,22 @@ def provider_label() -> str:
 THINKING_VARIANTS = [{"thinkingLevel": "low"}, {"thinkingBudget": 0}, None]
 _variant: dict = {}
 LAST: dict = {}
+_local = threading.local()  # per-request report of what the AI did, shown to the user
+
+
+def reset_report() -> None:
+    _local.report = None
+
+
+def call_report() -> dict | None:
+    """After complete(): {"status": "ok" | "fallback_ok" | "all_busy" | "error", "attempts": [...]}."""
+    return getattr(_local, "report", None)
+
+
+def _note(model: str, status, seconds: float) -> None:
+    rep = getattr(_local, "report", None)
+    if rep is not None:
+        rep["attempts"].append({"model": model, "status": status, "seconds": seconds})
 
 
 def _gemini_once(model: str, system: str, user: str, max_tokens: int, json_mode: bool) -> tuple[str | None, bool]:
@@ -66,9 +83,11 @@ def _gemini_once(model: str, system: str, user: str, max_tokens: int, json_mode:
                               headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
         except httpx.TimeoutException:
             LAST.update(model=model, status="timeout", seconds=round(time.time() - t0, 1), variant=i, error="")
+            _note(model, "timeout", LAST["seconds"])
             return None, True
         LAST.update(model=model, status=resp.status_code, seconds=round(time.time() - t0, 1), variant=i,
                     error=resp.text[:300] if resp.status_code >= 400 else "")
+        _note(model, resp.status_code, LAST["seconds"])
         if resp.status_code == 400 and "thinking" in resp.text.lower():
             continue  # this model does not take this thinking setting; try the next one
         if resp.status_code in (404, 429, 500, 503):
@@ -121,12 +140,24 @@ def _claude(system: str, user: str, max_tokens: int) -> str | None:
 
 def complete(system: str, user: str, max_tokens: int = 2000, json_mode: bool = False) -> str | None:
     """Return the model's text, or None if no provider is configured or the call fails."""
+    p = provider()
+    if not p:
+        return None
+    report = {"status": "error", "attempts": [], "provider": p}
+    _local.report = report
+    text = None
     try:
-        p = provider()
         if p == "gemini":
-            return _gemini(system, user, max_tokens, json_mode)
-        if p == "claude":
-            return _claude(system, user, max(max_tokens, 4000))
+            text = _gemini(system, user, max_tokens, json_mode)
+        else:
+            text = _claude(system, user, max(max_tokens, 4000))
     except Exception as exc:  # noqa: BLE001 - callers fall back to rules
         print("LLM call failed:", exc)
-    return None
+    attempts = report["attempts"]
+    busy = lambda a: a["status"] in ("timeout", 429, 500, 503, 404)  # noqa: E731
+    if text:
+        report["status"] = "fallback_ok" if any(busy(a) for a in attempts) else "ok"
+    elif attempts and all(busy(a) for a in attempts):
+        report["status"] = "all_busy"
+    report["model"] = next((a["model"] for a in reversed(attempts) if a["status"] == 200), None)
+    return text

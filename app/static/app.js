@@ -81,7 +81,12 @@ async function autoListen() {
 }
 
 // ------------------------------------------------------------------ stage routing
+async function ensureSession() {
+  if (!S.session) S.session = await api('/api/session', { method: 'POST' });
+}
+
 async function route(text) {
+  await ensureSession();
   const t = text.toLowerCase();
   switch (S.stage) {
     case 'language': return chooseLanguage(t);
@@ -116,7 +121,8 @@ function setStage(stage) {
 
 async function start() {
   $('welcome').hidden = true; $('chat').hidden = false; $('micDock').hidden = false;
-  S.session = await api('/api/session', { method: 'POST' });
+  const wake = setTimeout(() => { $('interim').textContent = T('सर्वर जाग रहा है, कृपया कुछ सेकंड रुकिए…', 'Waking up the server, please wait a few seconds…'); }, 2500);
+  try { await ensureSession(); } finally { clearTimeout(wake); $('interim').textContent = ''; }
   setStage('language');
   await say("Hello! I'm Discharge Saathi. Which language would you like to talk in: English or Hindi?", { lang: 'en' });
   await say('नमस्ते! हिंदी में बात करने के लिए "हिंदी" बोलिए।', { lang: 'hi' });
@@ -172,12 +178,17 @@ async function addDictation(text) {
   S.dictating = false;
   await say(T('समझ रहा हूँ…', 'Working it out…'));
   try {
-    S.session = await api(`/api/session/${S.session.id}/dictate`, { method: 'POST', body: JSON.stringify({ text: S.dictation.join('. ') }) });
+    const r = await withAiWait(api(`/api/session/${S.session.id}/dictate`, { method: 'POST', body: JSON.stringify({ text: S.dictation.join('. ') }) }));
+    aiNote(r.ai);
+    S.session = r;
     await afterExtract();
   } catch (err) {
-    S.dictation = [];
+    const busy = /busy/i.test(err.message);
+    if (busy) S.dictating = true; // keep what was read, so they can retry with "done" in a moment
+    else S.dictation = [];
     renderActions();
-    await say(err.message, { cls: 'err' });
+    await say(busy ? T('अभी सभी AI मॉडल व्यस्त हैं। कृपया कुछ मिनट बाद "बस" फिर बोलिए — आपका पढ़ा हुआ सेव है। या पर्चे की फ़ोटो अपलोड कीजिए।',
+      'All AI models are busy right now. Please say "done" again in a few minutes - what you read is saved. Or upload a photo of the paper.') : err.message, { cls: busy ? 'warn' : 'err' });
   }
 }
 
@@ -243,12 +254,46 @@ async function answerTeachback(text) {
 }
 
 // ------------------------------------------------------------------ daily companion
+// While the AI works, show (and keep updating) a status bubble, so a slow or overloaded model
+// never looks like a frozen app. Timings follow the server's 8 s limit per model.
+async function withAiWait(promise) {
+  if (!S.config.ai_enabled) return promise;
+  const b = bubble('bot', T('सोच रहा हूँ…', 'Thinking…'), 'wait');
+  const t0 = Date.now();
+  const steps = [
+    [2500, T('AI से पूछ रहा हूँ…', 'Asking the AI model…')],
+    [8500, T('यह AI मॉडल अभी व्यस्त है। दूसरा मॉडल आज़मा रहा हूँ, कृपया कुछ सेकंड रुकिए…',
+      'This AI model is overloaded. Trying another model, please wait a few seconds…')],
+    [17000, T('वह भी व्यस्त है। आख़िरी बैकअप मॉडल आज़मा रहा हूँ…', 'That one is busy too. Trying the last backup model…')],
+    [25000, T('बस थोड़ा और इंतज़ार कीजिए…', 'Almost there, please wait a little longer…')],
+  ];
+  const timer = setInterval(() => {
+    const el = Date.now() - t0;
+    const step = steps.filter(([ms]) => el >= ms).pop();
+    if (step) b.textContent = `${step[1]} (${Math.round(el / 1000)}s)`;
+  }, 500);
+  try { return await promise; }
+  finally { clearInterval(timer); b.remove(); }
+}
+
+function aiNote(ai) {
+  if (!ai) return;
+  if (ai.status === 'fallback_ok' && ai.model) {
+    $('interim').textContent = T(`पहला AI मॉडल व्यस्त था; जवाब ${ai.model} ने दिया।`, `The first AI model was busy, so ${ai.model} answered.`);
+  }
+}
+
 async function ask(text) {
-  const r = await api(`/api/session/${S.session.id}/ask`, { method: 'POST', body: JSON.stringify({ text }) });
+  const r = await withAiWait(api(`/api/session/${S.session.id}/ask`, { method: 'POST', body: JSON.stringify({ text }) }));
   S.session = r.state;
   renderPanel();
   if (r.safety?.level === 'urgent') showUrgent(r.safety);
-  await say(r.reply, { cls: r.safety?.level === 'urgent' ? 'err' : '' });
+  aiNote(r.ai);
+  await say(r.reply, { cls: r.safety?.level === 'urgent' ? 'err' : r.intent === 'ai_busy' ? 'warn' : '' });
+  if (r.ai?.status === 'all_busy' && r.intent !== 'ai_busy') {
+    await say(T('अभी सभी AI मॉडल व्यस्त हैं, इसलिए यह जवाब आपके सेव किए गए प्लान से है। ज़्यादा विस्तार से जवाब के लिए कुछ मिनट बाद फिर पूछिए।',
+      'All AI models are busy right now, so this answer comes from your saved plan. Ask again in a few minutes for a fuller answer.'), { cls: 'warn' });
+  }
 }
 
 async function startCheckin() {
@@ -398,9 +443,7 @@ function fmtDate(iso) {
 // ------------------------------------------------------------------ language
 async function setLang(lang) {
   S.lang = lang;
-  // A slow (cold) server may not have created the session yet when the language is chosen.
-  if (!S.session && S.stage !== 'language') S.session = await api('/api/session', { method: 'POST' });
-  if (!S.session && S.stage === 'language' && !$('chat').hidden) S.session = await api('/api/session', { method: 'POST' });
+  if (!$('chat').hidden) await ensureSession();
   if (S.session) {
     S.session = await api(`/api/session/${S.session.id}/language`, { method: 'POST', body: JSON.stringify({ lang }) });
     // Switching language later keeps the current step.
@@ -429,17 +472,10 @@ function applyLangUI() {
 
 // ------------------------------------------------------------------ boot
 async function boot() {
-  try {
-    S.config = await api('/api/config');
-    Voice.setConfig(S.config);
-    $('voiceBadge').textContent = '🎙 ' + (S.config.wispr_enabled ? 'Wispr Flow API' : 'Browser voice · Wispr key not set');
-    $('voiceBadge').classList.toggle('on', S.config.wispr_enabled);
-    $('aiBadge').textContent = S.config.ai_enabled ? '✦ AI: ' + S.config.ai_provider : '✦ Rules engine · AI key not set';
-  } catch (e) { console.error(e); }
+  // Wire the buttons first: on a sleeping server /api/config can take a while to answer.
   $('startBtn').onclick = start;
   $('langEn').onclick = () => setLang('en');
   $('langHi').onclick = () => setLang('hi');
-  applyLangUI();
   $('micBtn').onclick = listen;
   $('fileInput').onchange = e => uploadFile(e.target.files[0]);
   $('typeForm').onsubmit = e => {
@@ -447,6 +483,14 @@ async function boot() {
     const v = $('typeInput').value.trim();
     if (v) { $('typeInput').value = ''; handle(v); }
   };
+  applyLangUI();
   setMic('idle');
+  try {
+    S.config = await api('/api/config');
+    Voice.setConfig(S.config);
+    $('voiceBadge').textContent = '🎙 ' + (S.config.wispr_enabled ? 'Wispr Flow API' : 'Browser voice · Wispr key not set');
+    $('voiceBadge').classList.toggle('on', S.config.wispr_enabled);
+    $('aiBadge').textContent = S.config.ai_enabled ? '✦ AI: ' + S.config.ai_provider : '✦ Rules engine · AI key not set';
+  } catch (e) { console.error(e); }
 }
 boot();

@@ -446,6 +446,13 @@ def respond(record: dict, text: str, lang: str, taken: dict) -> dict:
     ai = answer_with_llm(record, text, lang)
     if ai:
         return {"intent": "ai", "reply": ai}
+    report = llm.call_report() or {}
+    if report.get("status") == "all_busy":
+        return {"intent": "ai_busy", "reply": (
+            "माफ़ कीजिए, अभी सभी AI मॉडल व्यस्त हैं। कृपया कुछ मिनट बाद फिर पूछिए। तब तक आप दवाइयों, अगली विज़िट "
+            "या खाने के बारे में पूछ सकते हैं।" if lang == "hi" else
+            "Sorry, all AI models are busy right now. Please try again in a few minutes. Meanwhile you can ask "
+            "about your medicines, your next visit or food.")}
     return {"intent": "unknown", "reply": (
         "माफ़ कीजिए, मैं समझ नहीं पाया। आप पूछ सकते हैं: आज कौन सी दवाइयां लेनी हैं, अगली विज़िट कब है, "
         "क्या खा सकते हैं, या अपनी तबियत बताइए।" if lang == "hi" else

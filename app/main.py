@@ -168,11 +168,18 @@ def dictate(sid: str, body: TextIn) -> dict:
     if not llm.provider():
         raise HTTPException(503, "Reading spoken instructions needs the AI key (GEMINI_API_KEY). "
                                  "Please upload a photo or PDF instead, or use the sample.")
+    llm.reset_report()
     record = parse_spoken(text)
+    report = llm.call_report() or {}
+    if not record and report.get("status") == "all_busy":
+        raise HTTPException(503, "All AI models are busy right now. Please try again in a few minutes, "
+                                 "or upload a photo of the paper, or use the sample.")
     if not record:
         raise HTTPException(422, "I could not find any medicines in what you said. Please try again, "
                                  "one medicine at a time: name, dose, when, and for how many days.")
-    return _load_record(s, text, "dictation", record)
+    state = _load_record(s, text, "dictation", record)
+    state["ai"] = report
+    return state
 
 
 @app.post("/api/session/{sid}/sample")
@@ -229,7 +236,9 @@ def ask(sid: str, body: TextIn) -> dict:
     if not text:
         raise HTTPException(400, "I did not hear anything.")
     s["conversation"].append({"role": "patient", "text": text, "at": _now()})
+    llm.reset_report()
     result = assistant.respond(rec, text, s["lang"], s["taken"])
+    result["ai"] = llm.call_report()
     if result.get("safety"):
         _log_safety(s, text, result["safety"])
     s["conversation"].append({"role": "assistant", "text": result["reply"], "at": _now()})
