@@ -108,15 +108,56 @@ async function route(text) {
   }
 }
 
+const ORDER = ['language', 'document', 'confirm', 'teachback', 'daily'];
+
 function setStage(stage) {
   S.stage = stage;
+  const cur = ORDER.indexOf(stage === 'explain' ? 'teachback' : stage);
+  S.reached = Math.max(S.reached || 0, cur);
   document.querySelectorAll('#stepper li').forEach(li => {
-    const order = ['language', 'document', 'confirm', 'teachback', 'daily'];
-    const i = order.indexOf(li.dataset.stage), cur = order.indexOf(stage === 'explain' ? 'teachback' : stage);
-    li.classList.toggle('done', i < cur);
+    const i = ORDER.indexOf(li.dataset.stage);
+    li.classList.toggle('done', i <= S.reached && i !== cur);
     li.classList.toggle('current', i === cur);
+    li.classList.toggle('locked', i > S.reached);
+    li.title = i > S.reached ? T('पहले पिछले चरण पूरे कीजिए', 'Finish the earlier steps first') : T('इस चरण पर जाएँ', 'Go to this step');
   });
   renderActions();
+}
+
+// Completed steps are clickable, so the patient can go back: new paper, re-check medicines, redo the quiz.
+async function goToStage(stage) {
+  if ($('chat').hidden || S.busy || S.listening) return;
+  const i = ORDER.indexOf(stage);
+  if (stage === S.stage) return;
+  if (i > (S.reached || 0)) {
+    $('interim').textContent = T('पहले पिछले चरण पूरे कीजिए।', 'Finish the earlier steps first.');
+    return;
+  }
+  S.busy = true;
+  try {
+    S.dictating = false; S.awaitingCheckin = false;
+    if (stage === 'language') {
+      setStage('language');
+      await say(T('किस भाषा में बात करना चाहेंगे — हिंदी या इंग्लिश?', 'Which language would you like: English or Hindi?'));
+    } else if (stage === 'document') {
+      setStage('document');
+      await say(T('नया पर्चा दीजिए: फ़ोटो या PDF अपलोड कीजिए, "पढ़कर सुनाऊँगा" बोलिए, या "सैंपल" बोलिए।',
+        'Give me a new discharge paper: upload a photo or PDF, say "read it", or say "sample".'));
+    } else if (stage === 'confirm') {
+      ['scheduleCard', 'followCard', 'careCard', 'familyCard'].forEach(id => { $(id).hidden = true; });
+      setStage('confirm'); renderConfirm();
+      await say(T('स्क्रीन पर दवाइयां फिर से जांचिए। सही हो तो "हाँ, सही है" बोलिए।', 'Check the medicines on the screen again. Say "yes, correct" when they are right.'));
+    } else if (stage === 'teachback') {
+      setStage('teachback'); S.teachIndex = 0;
+      S.busy = false;
+      return nextTeachback();
+    } else {
+      $('confirmCard').hidden = true;
+      setStage('daily'); renderChips(); renderPanel();
+      await say(T('आप कभी भी माइक दबाकर पूछ सकते हैं।', 'Tap the mic and ask me anything.'));
+    }
+  } finally { S.busy = false; }
+  if (S.stage !== 'daily') autoListen();
 }
 
 async function start() {
@@ -474,6 +515,12 @@ function applyLangUI() {
 async function boot() {
   // Wire the buttons first: on a sleeping server /api/config can take a while to answer.
   $('startBtn').onclick = start;
+  document.querySelectorAll('#stepper li').forEach(li => {
+    li.tabIndex = 0; li.setAttribute('role', 'button');
+    li.onclick = () => goToStage(li.dataset.stage);
+    li.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goToStage(li.dataset.stage); } };
+  });
+  setStage('language');
   $('langEn').onclick = () => setLang('en');
   $('langHi').onclick = () => setLang('hi');
   $('micBtn').onclick = listen;

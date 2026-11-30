@@ -129,6 +129,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .stepper li.current { border-color: var(--gold); background: var(--gold-soft); color: var(--gold-ink); }
 .stepper li.done { color: var(--green); border-color: var(--green-soft); }
 .stepper li.done::before { content: '✓ '; }
+.stepper li.done, .stepper li.current { cursor: pointer; }
+.stepper li.done:hover { border-color: var(--gold); background: var(--surface); }
+.stepper li.locked { opacity: .55; cursor: not-allowed; }
 
 .layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; padding: 0 20px 20px; max-width: 1240px; margin: 0 auto; }
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; padding: 0 16px 16px; } }
