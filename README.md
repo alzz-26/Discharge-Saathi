@@ -25,7 +25,7 @@ Optional keys go in a `.env` file (see [`.env.example`](.env.example)):
 | --- | --- |
 | `WISPR_API_KEY` | Speech-to-text through the **Wispr Flow API** (Hindi + English, with the patient's medicine names sent as dictionary context) |
 | `GEMINI_API_KEY` | Gemini reads messy documents and answers free-form questions from the verified record (free key from Google AI Studio). Used first if both AI keys are set |
-| `GEMINI_MODEL` | Defaults to `gemini-flash-latest` |
+| `GEMINI_MODEL` | Defaults to `gemini-flash-lite-latest`, with automatic fallback to `gemini-3.5-flash-lite` and `gemini-3-flash-preview` when Google is overloaded |
 | `ANTHROPIC_API_KEY` | Same job with Claude instead of Gemini |
 | `CLAUDE_MODEL` | Defaults to `claude-opus-5-5` |
 
