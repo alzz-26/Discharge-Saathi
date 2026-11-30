@@ -6,6 +6,7 @@ Serves the voice-first web app and a small JSON API. State is kept in memory per
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -91,14 +92,24 @@ def config() -> dict:
 
 
 @app.get("/api/ai-check")
-def ai_check() -> dict:
-    """Small live test of the AI provider (no secrets returned)."""
+def ai_check(model: str = "") -> dict:
+    """Small live test of the AI provider (no secrets returned). ?model= tries another Gemini model."""
     import time as _t
 
-    t0 = _t.time()
-    text = llm.complete("Reply with one word.", "Say OK.", max_tokens=20)
-    return {"provider": llm.provider_label(), "ok": bool(text), "reply": text,
-            "seconds": round(_t.time() - t0, 1), "last": llm.LAST}
+    old = os.environ.get("GEMINI_MODEL")
+    if model and re.fullmatch(r"[a-z0-9.\-]{3,60}", model):
+        os.environ["GEMINI_MODEL"] = model
+    try:
+        t0 = _t.time()
+        text = llm.complete("Reply with one word.", "Say OK.", max_tokens=20)
+        return {"provider": llm.provider_label(), "ok": bool(text), "reply": text,
+                "seconds": round(_t.time() - t0, 1), "last": dict(llm.LAST)}
+    finally:
+        if model:
+            if old is None:
+                os.environ.pop("GEMINI_MODEL", None)
+            else:
+                os.environ["GEMINI_MODEL"] = old
 
 
 @app.post("/api/session")

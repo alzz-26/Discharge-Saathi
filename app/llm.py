@@ -39,7 +39,7 @@ LAST: dict = {}
 
 def _gemini(system: str, user: str, max_tokens: int, json_mode: bool) -> str | None:
     model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
-    timeout = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
+    timeout = float(os.getenv("AI_TIMEOUT_SECONDS", "25"))
     for i in range(_variant["index"], len(THINKING_VARIANTS)):
         gen: dict = {"maxOutputTokens": max_tokens + 1024, "temperature": 0.2}
         if json_mode:
