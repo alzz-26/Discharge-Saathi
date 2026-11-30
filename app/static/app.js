@@ -2,7 +2,7 @@
 // Stages: language -> document -> confirm -> teachback -> daily.
 
 const $ = id => document.getElementById(id);
-const S = { session: null, lang: 'hi', stage: 'language', listening: false, busy: false,
+const S = { session: null, lang: 'en', stage: 'language', listening: false, busy: false,
             teachIndex: 0, teachKey: null, teachTries: 0, awaitingCheckin: false, config: {} };
 
 const T = (hi, en) => (S.lang === 'en' ? en : hi);
@@ -29,10 +29,10 @@ function bubble(role, text, cls = '') {
   return div;
 }
 
-async function say(text, { cls = '' } = {}) {
+async function say(text, { cls = '', lang = null } = {}) {
   const b = bubble('bot', text, cls);
   b.classList.add('speaking');
-  await Voice.speak(text, S.lang);
+  await Voice.speak(text, lang || S.lang);
   b.classList.remove('speaking');
 }
 
@@ -116,7 +116,8 @@ async function start() {
   $('welcome').hidden = true; $('chat').hidden = false; $('micDock').hidden = false;
   S.session = await api('/api/session', { method: 'POST' });
   setStage('language');
-  await say('नमस्ते! मैं डिस्चार्ज साथी हूँ। आप किस भाषा में बात करना पसंद करेंगे — हिंदी या इंग्लिश? Namaste! Which language would you like — Hindi or English?');
+  await say("Hello! I'm Discharge Saathi. Which language would you like to talk in: English or Hindi?", { lang: 'en' });
+  await say('नमस्ते! हिंदी में बात करने के लिए "हिंदी" बोलिए।', { lang: 'hi' });
   autoListen();
 }
 
@@ -124,9 +125,7 @@ async function chooseLanguage(t) {
   const en = has(t, ['english', 'इंग्लिश', 'अंग्रेज़ी', 'अंग्रेजी', 'angrezi']);
   const hi = has(t, ['hindi', 'हिंदी', 'हिन्दी']);
   if (!en && !hi) return say('कृपया "हिंदी" या "English" बोलिए। Please say Hindi or English.');
-  S.lang = en ? 'en' : 'hi';
-  S.session = await api(`/api/session/${S.session.id}/language`, { method: 'POST', body: JSON.stringify({ lang: S.lang }) });
-  document.documentElement.lang = S.lang;
+  await setLang(en ? 'en' : 'hi');
   setStage('document'); renderChips();
   await say(T('बहुत अच्छा। अब अपना डिस्चार्ज समरी या पर्चा अपलोड कीजिए — फ़ोटो या PDF। डेमो के लिए "सैंपल" बोलिए।',
     'Great. Now upload your discharge summary or prescription, as a photo or PDF. Or say "sample" for the demo.'));
@@ -355,6 +354,35 @@ function fmtDate(iso) {
   return new Date(iso + 'T00:00:00').toLocaleDateString(S.lang === 'en' ? 'en-IN' : 'hi-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
+// ------------------------------------------------------------------ language
+async function setLang(lang) {
+  S.lang = lang;
+  if (S.session) {
+    S.session = await api(`/api/session/${S.session.id}/language`, { method: 'POST', body: JSON.stringify({ lang }) });
+    // Switching language later keeps the current step.
+    if (S.stage !== 'language') { await api(`/api/session/${S.session.id}`); }
+  }
+  applyLangUI();
+  renderChips();
+  if (S.session?.record && S.stage !== 'confirm') renderPanel();
+  if (S.stage === 'confirm') renderConfirm();
+}
+
+function applyLangUI() {
+  document.documentElement.lang = S.lang;
+  $('langEn').classList.toggle('on', S.lang === 'en');
+  $('langHi').classList.toggle('on', S.lang === 'hi');
+  document.querySelectorAll('#stepper li').forEach(li => { li.firstChild.textContent = S.lang === 'en' ? li.dataset.en : li.dataset.hi; });
+  $('welcomeTitle').innerHTML = T('आपके अस्पताल के निर्देश,<br>आपकी अपनी भाषा में।', 'Your hospital instructions,<br>explained by voice.');
+  $('welcomeSub').textContent = T('Your hospital instructions, in your own language.', 'आपके अस्पताल के निर्देश, आपकी अपनी भाषा में।');
+  $('welcomeHint').textContent = T('बस बोलिए। पढ़ने या टाइप करने की ज़रूरत नहीं। Chrome में सबसे अच्छा चलता है।', 'Just speak. No reading or typing needed. Best in Chrome.');
+  $('startBtn').textContent = T('🎙 शुरू करें', '🎙 Start');
+  $('typeInput').placeholder = T('या यहाँ Wispr Flow से बोलकर लिखें', 'Or dictate here with Wispr Flow');
+  $('sendBtn').textContent = T('भेजें', 'Send');
+  if (!S.listening) setMic('idle');
+  renderActions();
+}
+
 // ------------------------------------------------------------------ boot
 async function boot() {
   try {
@@ -362,9 +390,12 @@ async function boot() {
     Voice.setConfig(S.config);
     $('voiceBadge').textContent = '🎙 ' + (S.config.wispr_enabled ? 'Wispr Flow API' : 'Browser voice · Wispr key not set');
     $('voiceBadge').classList.toggle('on', S.config.wispr_enabled);
-    $('aiBadge').textContent = S.config.claude_enabled ? '✦ Claude on' : '✦ Rules engine · Claude key not set';
+    $('aiBadge').textContent = S.config.ai_enabled ? '✦ AI: ' + S.config.ai_provider : '✦ Rules engine · AI key not set';
   } catch (e) { console.error(e); }
   $('startBtn').onclick = start;
+  $('langEn').onclick = () => setLang('en');
+  $('langHi').onclick = () => setLang('hi');
+  applyLangUI();
   $('micBtn').onclick = listen;
   $('fileInput').onchange = e => uploadFile(e.target.files[0]);
   $('typeForm').onsubmit = e => {

@@ -1,18 +1,19 @@
 """Document intelligence: turn a discharge document into a structured, verifiable record.
 
 Pipeline: file -> text (PyMuPDF for PDFs, Tesseract OCR for images) -> structured record.
-Structuring is rule-based by default (works with no API keys). If ANTHROPIC_API_KEY is set,
-Claude is used to read messier documents, and every value it returns is checked against the
+Structuring is rule-based by default (works with no API keys). If an LLM key is set (Gemini or Claude),
+the LLM is used to read messier documents, and every value it returns is checked against the
 source text before it can become part of the patient's schedule.
 """
 from __future__ import annotations
 
 import io
 import json
-import os
 import re
 import uuid
 from datetime import datetime
+
+from . import llm
 
 SLOT_ORDER = ["morning", "afternoon", "night"]
 
@@ -281,25 +282,15 @@ DOCUMENT:
 
 
 def parse_record_llm(text: str) -> dict | None:
-    if not os.getenv("ANTHROPIC_API_KEY"):
+    if not llm.provider():
+        return None
+    raw = llm.complete("You extract hospital discharge documents into JSON. Output only JSON.",
+                       LLM_PROMPT + text, max_tokens=4000, json_mode=True)
+    if not raw:
         return None
     try:
-        import anthropic
-
-        client = anthropic.Anthropic()
-        response = client.beta.messages.create(
-            model=os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
-            max_tokens=8000,
-            output_config={"effort": "low"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            messages=[{"role": "user", "content": LLM_PROMPT + text}],
-        )
-        if response.stop_reason == "refusal":
-            return None
-        raw = "".join(b.text for b in response.content if b.type == "text")
         data = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
-    except Exception:  # noqa: BLE001 - any failure falls back to the rule-based parser
+    except ValueError:
         return None
 
     source = text.lower()
@@ -337,11 +328,11 @@ def parse_record_llm(text: str) -> dict | None:
 def parse_record(text: str) -> dict:
     record = parse_record_rules(text)
     method = "rules"
-    # Use Claude when rules could not find medicines (e.g. a messy photo) and a key is available.
+    # Use the LLM when the rules could not read the layout (e.g. a messy photo) and a key is available.
     if not record["medicines"] or not record["followup"]["date"]:
-        llm = parse_record_llm(text)
-        if llm and llm["medicines"]:
-            record, method = llm, "claude"
+        ai = parse_record_llm(text)
+        if ai and ai["medicines"]:
+            record, method = ai, llm.provider() or "ai"
     record["extraction_method"] = method
     record["source_text"] = text
     return record

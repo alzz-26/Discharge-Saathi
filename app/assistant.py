@@ -2,16 +2,16 @@
 
 Every answer is built from the patient's *verified* discharge record. The safety check
 (warning signs -> escalation) is deterministic and always runs before anything else, so a
-red-flag symptom is never left to a language model. Claude (optional) is used only to answer
+red-flag symptom is never left to a language model. The LLM (Gemini or Claude, optional) is used only to answer
 free-form questions, and only from the verified record.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import date, datetime
 
+from . import llm
 from .extract import symptom_categories
 
 HI_SLOT = {"morning": "सुबह", "afternoon": "दोपहर", "night": "रात"}
@@ -374,8 +374,9 @@ def teachback_feedback(record: dict, key: str, ok: bool, lang: str) -> str:
 
 
 # ---------------------------------------------------------------- optional Claude answers
-def answer_with_claude(record: dict, question: str, lang: str) -> str | None:
-    if not os.getenv("ANTHROPIC_API_KEY"):
+def answer_with_llm(record: dict, question: str, lang: str) -> str | None:
+    """Free-form question answered by the LLM (Gemini or Claude), grounded only in the verified record."""
+    if not llm.provider():
         return None
     verified = {k: v for k, v in record.items() if k not in ("source_text",)}
     verified["medicines"] = [m for m in record.get("medicines", []) if m.get("verified")]
@@ -387,26 +388,8 @@ def answer_with_claude(record: dict, question: str, lang: str) -> str | None:
         "2-3 short, warm sentences, simple everyday words, no lists or markdown. "
         + ("Reply in simple Hindi written in Devanagari script." if lang == "hi" else "Reply in simple English.")
     )
-    try:
-        import anthropic
-
-        client = anthropic.Anthropic()
-        response = client.beta.messages.create(
-            model=os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
-            max_tokens=2000,
-            output_config={"effort": "low"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=system,
-            messages=[{"role": "user", "content": f"VERIFIED RECORD:\n{json.dumps(verified, ensure_ascii=False)}"
-                                                  f"\n\nPATIENT ASKED: {question}"}],
-        )
-        if response.stop_reason == "refusal":
-            return None
-        text = "".join(b.text for b in response.content if b.type == "text").strip()
-        return text or None
-    except Exception:  # noqa: BLE001 - fall back to the rule-based answer
-        return None
+    user = f"VERIFIED RECORD:\n{json.dumps(verified, ensure_ascii=False)}\n\nPATIENT ASKED: {question}"
+    return llm.complete(system, user, max_tokens=600)
 
 
 def respond(record: dict, text: str, lang: str, taken: dict) -> dict:
@@ -448,9 +431,9 @@ def respond(record: dict, text: str, lang: str, taken: dict) -> dict:
     if intent == "feeling_ok":
         return {"intent": intent, "reply": ("यह सुनकर अच्छा लगा! दवाइयां समय पर लेते रहिए और आराम कीजिए।"
                                             if lang == "hi" else "Glad to hear that! Keep taking your medicines on time and rest.")}
-    llm = answer_with_claude(record, text, lang)
-    if llm:
-        return {"intent": "claude", "reply": llm}
+    ai = answer_with_llm(record, text, lang)
+    if ai:
+        return {"intent": "ai", "reply": ai}
     return {"intent": "unknown", "reply": (
         "माफ़ कीजिए, मैं समझ नहीं पाया। आप पूछ सकते हैं: आज कौन सी दवाइयां लेनी हैं, अगली विज़िट कब है, "
         "क्या खा सकते हैं, या अपनी तबियत बताइए।" if lang == "hi" else

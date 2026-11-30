@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import assistant, wispr
+from . import assistant, llm, wispr
 from .extract import extract_text, parse_record
 from .sample_data import SAMPLE_DISCHARGE_TEXT
 
@@ -84,7 +84,8 @@ async def _startup() -> None:
 def config() -> dict:
     return {
         "wispr_enabled": wispr.wispr_enabled(),
-        "claude_enabled": bool(os.getenv("ANTHROPIC_API_KEY")),
+        "ai_enabled": bool(llm.provider()),
+        "ai_provider": llm.provider_label(),
         "voice_engine": "Wispr Flow API" if wispr.wispr_enabled() else "Browser speech recognition",
     }
 
@@ -92,7 +93,7 @@ def config() -> dict:
 @app.post("/api/session")
 def new_session() -> dict:
     sid = uuid.uuid4().hex[:10]
-    SESSIONS[sid] = {"id": sid, "lang": "hi", "stage": "language", "record": None, "taken": {},
+    SESSIONS[sid] = {"id": sid, "lang": "en", "stage": "language", "record": None, "taken": {},
                      "checkins": [], "alerts": [], "conversation": [], "teachback": {}}
     return _public_state(SESSIONS[sid])
 
@@ -252,7 +253,12 @@ async def transcribe(body: AudioIn) -> dict:
 
 # ---------------------------------------------------------------- static app
 @app.get("/")
-def index() -> FileResponse:
+def landing() -> FileResponse:
+    return FileResponse(STATIC / "landing.html")
+
+
+@app.get("/app")
+def app_page() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 

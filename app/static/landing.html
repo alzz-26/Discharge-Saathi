@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Discharge Saathi</title>
+  <meta name="description" content="Voice-first companion that explains hospital discharge instructions in your own language.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="site">
+  <header class="nav">
+    <a class="nav-brand" href="/"><span class="nav-logo" aria-hidden="true">✚</span><span>Discharge <b>Saathi</b></span><small lang="hi">डिस्चार्ज साथी</small></a>
+    <button class="nav-toggle" aria-label="Open menu" onclick="document.body.classList.toggle('menu-open')">☰</button>
+    <nav class="nav-links">
+      <a href="#how">How it works</a>
+      <a href="#safety">Safety</a>
+      <a href="#hospitals">For hospitals</a>
+      <a href="#tech">Technology</a>
+      <a class="nav-cta" href="/app">Try it now</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-text">
+        <p class="eyebrow">Voice-first AI · Healthcare access</p>
+        <h1>Speak. Understand.<br><span class="hl">Recover.</span></h1>
+        <p class="hero-hindi" lang="hi">बोलिए, समझिए, ठीक होइए।</p>
+        <p class="lead">Discharge Saathi turns an English hospital discharge summary into a spoken recovery plan
+          in your own language. Ask about medicines, food, wound care or your next visit, just by talking.</p>
+        <div class="hero-cta">
+          <a class="btn-primary" href="/app">🎙 Start talking</a>
+          <a class="btn-ghost" href="#how">See how it works</a>
+        </div>
+        <p class="tiny">Works in Hindi and English · No typing or reading needed · Free for patients</p>
+      </div>
+      <div class="hero-phone" aria-hidden="true">
+        <div class="phone">
+          <div class="phone-top">Discharge Saathi</div>
+          <div class="pbubble me">"Which medicines do I take today?"</div>
+          <div class="pbubble bot">Morning: Pantoprazole 40 mg <b>before</b> breakfast, Amoxicillin 625 mg <b>after</b> food.</div>
+          <div class="pbubble me" lang="hi">"मेरा अगला विज़िट कब है?"</div>
+          <div class="pbubble bot" lang="hi">शनिवार, 5 दिसंबर, सुबह 10 बजे।</div>
+          <div class="phone-mic">🎙</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats">
+      <div><b>10.6%</b><span>of Indians speak English at all (Census 2011). Most discharge papers are in English.</span></div>
+      <div><b>149 million</b><span>Indians aged 60+, rising to 347 million by 2050 (India Ageing Report 2023)</span></div>
+      <div><b>12.69 crore</b><span>hospital admissions under PM-JAY as of June 2026. Every one ends in a discharge.</span></div>
+    </section>
+
+    <section class="block" id="problem">
+      <h2>Going home is where recovery begins, and where confusion starts</h2>
+      <p class="sub">A patient leaves hospital with 3 to 5 medicines, food rules, wound care, a follow-up date and a list
+        of warning signs, all in English medical language. Older patients cannot read the small print, and family
+        isn't always home to explain. Doses get missed or doubled, warning signs get ignored.</p>
+    </section>
+
+    <section class="block alt" id="how">
+      <h2>How it works</h2>
+      <div class="steps">
+        <div class="step"><span class="num">1</span><h3>Choose your language</h3><p>Say "English" or "Hindi". Everything after that is spoken in your language.</p></div>
+        <div class="step"><span class="num">2</span><h3>Show your discharge paper</h3><p>Upload a photo or PDF. OCR and AI read the medicines, food rules, wound care, follow-up and warning signs.</p></div>
+        <div class="step"><span class="num">3</span><h3>Confirm, then listen</h3><p>It reads back what it found. Say "yes, correct" and it explains every medicine: when, how much, before or after food.</p></div>
+        <div class="step"><span class="num">4</span><h3>Prove you understood</h3><p>Teach-back: it asks "When is your next visit?" and re-explains if the answer is wrong.</p></div>
+        <div class="step"><span class="num">5</span><h3>Ask anything, every day</h3><p>"Which medicines today?" "Can I walk?" "I took my morning tablets." It answers from your own papers.</p></div>
+        <div class="step"><span class="num">6</span><h3>Tell it how you feel</h3><p>Say "I have a fever" and it checks the hospital's warning signs, then shows one-tap call buttons and alerts family.</p></div>
+      </div>
+    </section>
+
+    <section class="block" id="safety">
+      <h2>Safe by design</h2>
+      <div class="cards">
+        <div class="tile indigo"><h3>Never guesses a dose</h3><p>A medicine written "as directed" is flagged and kept out of the schedule until the hospital confirms it.</p></div>
+        <div class="tile green"><h3>You confirm first</h3><p>Nothing reaches your daily schedule until you or a caregiver say it's correct.</p></div>
+        <div class="tile red"><h3>Warning signs by rules, not AI</h3><p>Symptoms are matched against your hospital's own warning list, with fixed rules, every time.</p></div>
+        <div class="tile gold"><h3>Explains, never prescribes</h3><p>It doesn't diagnose or change medicines. AI answers come only from your verified record.</p></div>
+      </div>
+    </section>
+
+    <section class="block alt" id="hospitals">
+      <h2>For hospitals and clinics</h2>
+      <div class="split">
+        <div>
+          <p class="sub">Give every discharged patient a QR code to their own voice guide. Fewer repeat phone calls to the
+            ward, better medicine adherence, more patients back for follow-up, and early warning when someone
+            reports a red-flag symptom.</p>
+          <ul class="ticks">
+            <li>Works on any phone browser, no app install</li>
+            <li>Hindi and English today; Odia, Tamil, Telugu next</li>
+            <li>Teach-back results and check-ins visible to the care team</li>
+            <li>One Docker container: runs on your own server</li>
+          </ul>
+        </div>
+        <div class="pilot">
+          <h3>Pilot with us</h3>
+          <p>We are starting with surgical discharges at hospitals in Odisha.</p>
+          <a class="btn-primary" href="/app">Try the demo patient</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="tech">
+      <h2>Built with</h2>
+      <div class="chips-row">
+        <span>Wispr Flow speech-to-text API</span><span>Browser speech (fallback)</span><span>Tesseract OCR · English + Hindi</span>
+        <span>Gemini or Claude for reading messy documents</span><span>Rule-based safety engine</span><span>FastAPI · Docker</span>
+      </div>
+      <p class="tiny">Prototype for the Scaler × Wispr Flow "India Runs on Voice" hackathon. All demo data is fictional. Not a medical device.</p>
+    </section>
+
+    <section class="final-cta">
+      <h2>Hear your discharge plan in your own language</h2>
+      <a class="btn-primary big" href="/app">🎙 Start talking</a>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <span>Discharge Saathi · From hospital discharge to confident recovery</span>
+    <a href="https://github.com/alzz-26/Scaler-Wispr">Source code</a>
+  </footer>
+</body>
+</html>

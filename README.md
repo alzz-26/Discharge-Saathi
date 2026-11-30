@@ -15,22 +15,25 @@ Built for the **Scaler × Wispr Flow "India Runs on Voice" hackathon** · Theme:
 docker compose up --build
 ```
 
-Open **http://localhost:8000** in Chrome. The app starts and works with **no API keys**:
-voice input falls back to the browser's speech recognition and answers come from the built-in rules engine.
+Open **http://localhost:8000** in Chrome: a landing page, then **Talk to Saathi** (`/app`) for the voice app.
+The app starts and works with **no API keys**: voice input falls back to the browser's speech recognition and
+answers come from the built-in rules engine. English is the default; Hindi is one tap or one word away.
 
 Optional keys go in a `.env` file (see [`.env.example`](.env.example)):
 
 | Variable | What it turns on |
 | --- | --- |
 | `WISPR_API_KEY` | Speech-to-text through the **Wispr Flow API** (Hindi + English, with the patient's medicine names sent as dictionary context) |
-| `ANTHROPIC_API_KEY` | Claude reads messy or handwritten-style documents and answers free-form questions from the verified record |
+| `GEMINI_API_KEY` | Gemini reads messy documents and answers free-form questions from the verified record (free key from Google AI Studio). Used first if both AI keys are set |
+| `GEMINI_MODEL` | Defaults to `gemini-flash-latest` |
+| `ANTHROPIC_API_KEY` | Same job with Claude instead of Gemini |
 | `CLAUDE_MODEL` | Defaults to `claude-opus-5-5` |
 
 Without a key the UI shows "key not set" for that feature and keeps working.
 
 ## The 2-minute demo flow
 
-1. **Start → choose a language by voice.** "हिंदी" or "English".
+1. **Open `/app`, tap Start, choose a language by voice.** "English" or "Hindi".
 2. **Upload the discharge summary** (PDF or photo), or say **"सैंपल"** to load the fictional demo patient,
    Ramesh Kumar (62, gallbladder surgery). A printable sample PDF is at `/api/sample.pdf`.
 3. **Confirm.** The app reads back what it found: 5 medicines, 4 clear. The 5th
@@ -52,7 +55,7 @@ Without a key the UI shows "key not set" for that feature and keeps working.
 ```
 Patient speaks ──► Wispr Flow API (WAV 16 kHz via our server, key stays server-side)
                    └─ fallback: browser SpeechRecognition (hi-IN / en-IN)
-             ──► intent + safety engine (deterministic) ──► optional Claude answer from the verified record
+             ──► intent + safety engine (deterministic) ──► optional Gemini/Claude answer from the verified record
              ──► spoken reply (browser speech synthesis, hi-IN / en-IN)
 ```
 
@@ -68,7 +71,7 @@ Patient speaks ──► Wispr Flow API (WAV 16 kHz via our server, key stays se
   and are confirmed by the patient or caregiver before they become an active schedule.
 - **Ambiguity is never guessed.** A medicine with an unclear dose or timing is blocked from the schedule
   and the patient is told to confirm with the hospital.
-- **Claude output is checked against the source.** In Claude extraction, a medicine name or strength
+- **AI output is checked against the source.** When Gemini or Claude reads a document, a medicine name or strength
   that does not literally appear in the document is flagged.
 - **Escalation is deterministic.** Reported symptoms are matched against the hospital's *own* warning signs
   by rules, never by an LLM. Mild expected pain is logged; severe pain, chest pain, fever, jaundice,
@@ -79,18 +82,19 @@ Patient speaks ──► Wispr Flow API (WAV 16 kHz via our server, key stays se
 
 ```
 app/
-  main.py         FastAPI app: sessions, upload, confirm, ask, check-in, teach-back, transcribe
-  extract.py      PDF text (PyMuPDF), OCR (Tesseract eng+hin), rule-based + optional Claude extraction
+  main.py         FastAPI app: landing, sessions, upload, confirm, ask, check-in, teach-back, transcribe
+  llm.py          One interface over Gemini or Claude (optional)
+  extract.py      PDF text (PyMuPDF), OCR (Tesseract eng+hin), rule-based + optional LLM extraction
   assistant.py    Intents, Hindi/English answers, simplification, teach-back, safety agent
   wispr.py        Wispr Flow API proxy (warm-up + transcribe)
   sample_data.py  Fictional demo discharge summary
-  static/         index.html, app.js (flow + UI), voice.js (Wispr recording, browser STT/TTS), styles.css
+  static/         landing.html (home), index.html + app.js (flow + UI), voice.js (Wispr recording, browser STT/TTS), styles.css
 docs/             Architecture, build prompt and team notes
 ```
 
 ## Tech
 
-Python 3.11 · FastAPI · PyMuPDF · Tesseract OCR (English + Hindi) · Wispr Flow API · Claude API
+Python 3.11 · FastAPI · PyMuPDF · Tesseract OCR (English + Hindi) · Wispr Flow API · Gemini or Claude API
 (optional) · Web Speech API · vanilla JS. Runs as one Docker container.
 
 ## Limits of this prototype

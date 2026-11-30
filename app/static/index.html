@@ -1,67 +1,69 @@
 <!doctype html>
-<html lang="hi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Discharge Saathi</title>
+  <title>Discharge Saathi · Talk</title>
   <meta name="description" content="Voice-first companion that explains hospital discharge instructions in your own language.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">✚</span>
-      <div>
-        <strong>Discharge Saathi</strong>
-        <small>डिस्चार्ज साथी · From hospital discharge to confident recovery</small>
-      </div>
-    </div>
-    <div class="badges">
-      <span id="voiceBadge" class="badge">Voice: …</span>
-      <span id="aiBadge" class="badge muted">AI: …</span>
-    </div>
+<body class="app">
+  <header class="nav">
+    <a class="nav-brand" href="/"><span class="nav-logo" aria-hidden="true">✚</span><span>Discharge <b>Saathi</b></span><small lang="hi">डिस्चार्ज साथी</small></a>
+    <button class="nav-toggle" aria-label="Open menu" onclick="document.body.classList.toggle('menu-open')">☰</button>
+    <nav class="nav-links">
+      <a href="/">Home</a>
+      <a href="/#how">How it works</a>
+      <a href="/#safety">Safety</a>
+      <a href="/#hospitals">For hospitals</a>
+      <a class="active" href="/app">Talk to Saathi</a>
+    </nav>
   </header>
 
+  <div class="app-status">
+    <span id="voiceBadge" class="badge">Voice: …</span>
+    <span id="aiBadge" class="badge muted">AI: …</span>
+    <span class="lang-switch" role="group" aria-label="Language">
+      <button id="langEn" class="on">English</button><button id="langHi" lang="hi">हिंदी</button>
+    </span>
+  </div>
+
   <ol class="stepper" id="stepper">
-    <li data-stage="language">भाषा<span>Language</span></li>
-    <li data-stage="document">पर्चा<span>Document</span></li>
-    <li data-stage="confirm">जांच<span>Confirm</span></li>
-    <li data-stage="teachback">समझ<span>Teach-back</span></li>
-    <li data-stage="daily">रोज़ का साथी<span>Daily</span></li>
+    <li data-stage="language" data-hi="भाषा" data-en="Language">Language<span>1</span></li>
+    <li data-stage="document" data-hi="पर्चा" data-en="Document">Document<span>2</span></li>
+    <li data-stage="confirm" data-hi="जांच" data-en="Confirm">Confirm<span>3</span></li>
+    <li data-stage="teachback" data-hi="समझ" data-en="Teach-back">Teach-back<span>4</span></li>
+    <li data-stage="daily" data-hi="रोज़ का साथी" data-en="Daily companion">Daily companion<span>5</span></li>
   </ol>
 
   <main class="layout">
-    <!-- Conversation column: voice is the main way in -->
     <section class="talk" aria-label="Conversation">
       <div id="welcome" class="welcome">
-        <h1>आपके अस्पताल के निर्देश,<br>आपकी अपनी भाषा में।</h1>
-        <p>Your hospital instructions, understood in your own language.</p>
-        <button id="startBtn" class="primary big">▶ शुरू करें · Start</button>
-        <p class="hint">बोलकर इस्तेमाल करें — पढ़ने या टाइप करने की ज़रूरत नहीं।</p>
+        <h1 id="welcomeTitle">Your hospital instructions,<br>explained by voice.</h1>
+        <p id="welcomeSub" lang="hi">आपके अस्पताल के निर्देश, आपकी अपनी भाषा में।</p>
+        <button id="startBtn" class="primary big">🎙 Start</button>
+        <p class="hint" id="welcomeHint">Just speak. No reading or typing needed. Best in Chrome.</p>
       </div>
 
       <div id="chat" class="chat" aria-live="polite" hidden></div>
-
       <div id="actions" class="actions" hidden></div>
 
       <div id="micDock" class="mic-dock" hidden>
         <div id="interim" class="interim"></div>
         <button id="micBtn" class="mic" aria-label="Tap and speak">
           <span class="mic-icon">🎙</span>
-          <span id="micLabel">बोलिए</span>
+          <span id="micLabel">Tap and speak</span>
         </button>
         <div id="chips" class="chips"></div>
         <form id="typeForm" class="type-form">
-          <input id="typeInput" autocomplete="off"
-                 placeholder="या Wispr Flow से यहाँ बोलकर लिखें · or dictate here with Wispr Flow">
-          <button type="submit">भेजें</button>
+          <input id="typeInput" autocomplete="off" placeholder="Or dictate here with Wispr Flow">
+          <button type="submit" id="sendBtn">Send</button>
         </form>
       </div>
     </section>
 
-    <!-- Record column: the verified plan -->
     <aside class="panel" id="panel" hidden>
       <div id="urgent" class="urgent" hidden></div>
       <div id="confirmCard" class="card" hidden></div>
