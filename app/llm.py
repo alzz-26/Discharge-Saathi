@@ -50,7 +50,7 @@ LAST: dict = {}
 
 def _gemini_once(model: str, system: str, user: str, max_tokens: int, json_mode: bool) -> tuple[str | None, bool]:
     """Return (text, try_another_model)."""
-    timeout = float(os.getenv("AI_TIMEOUT_SECONDS", "12"))
+    timeout = float(os.getenv("AI_TIMEOUT_SECONDS", "8"))
     for i in range(_variant.get(model, 0), len(THINKING_VARIANTS)):
         gen: dict = {"maxOutputTokens": max_tokens + 1024, "temperature": 0.2}
         if json_mode:
@@ -83,11 +83,21 @@ def _gemini_once(model: str, system: str, user: str, max_tokens: int, json_mode:
     return None, True
 
 
+_good: dict = {}
+
+
 def _gemini(system: str, user: str, max_tokens: int, json_mode: bool) -> str | None:
-    for model in gemini_models():
+    # Start with whichever model answered last, so one slow model doesn't delay every question.
+    models = gemini_models()
+    if _good.get("model") in models:
+        models = [_good["model"]] + [m for m in models if m != _good["model"]]
+    for model in models:
         text, retry = _gemini_once(model, system, user, max_tokens, json_mode)
-        if text or not retry:
+        if text:
+            _good["model"] = model
             return text
+        if not retry:
+            return None
     return None
 
 
