@@ -90,6 +90,17 @@ def config() -> dict:
     }
 
 
+@app.get("/api/ai-check")
+def ai_check() -> dict:
+    """Small live test of the AI provider (no secrets returned)."""
+    import time as _t
+
+    t0 = _t.time()
+    text = llm.complete("Reply with one word.", "Say OK.", max_tokens=20)
+    return {"provider": llm.provider_label(), "ok": bool(text), "reply": text,
+            "seconds": round(_t.time() - t0, 1), "last": llm.LAST}
+
+
 @app.post("/api/session")
 def new_session() -> dict:
     sid = uuid.uuid4().hex[:10]

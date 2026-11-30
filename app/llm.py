@@ -6,6 +6,7 @@ ANTHROPIC_API_KEY is set. With neither, every caller falls back to the built-in 
 from __future__ import annotations
 
 import os
+import time
 
 import httpx
 
@@ -29,23 +30,44 @@ def provider_label() -> str:
     return ""
 
 
+# Voice needs fast answers, so ask Gemini to think as little as possible. Model families take
+# different settings; the first one the model accepts is remembered.
+THINKING_VARIANTS = [{"thinkingLevel": "low"}, {"thinkingBudget": 0}, None]
+_variant: dict = {"index": 0}
+LAST: dict = {}
+
+
 def _gemini(system: str, user: str, max_tokens: int, json_mode: bool) -> str | None:
     model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
-    body: dict = {
-        "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.2},
-    }
-    if json_mode:
-        body["generationConfig"]["responseMimeType"] = "application/json"
-    resp = httpx.post(GEMINI_URL.format(model=model), json=body, timeout=40,
-                      headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
-    if resp.status_code >= 400:
-        print("Gemini error", resp.status_code, resp.text[:300])
-        return None
-    data = resp.json()
-    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-    return "".join(p.get("text", "") for p in parts).strip() or None
+    timeout = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
+    for i in range(_variant["index"], len(THINKING_VARIANTS)):
+        gen: dict = {"maxOutputTokens": max_tokens + 1024, "temperature": 0.2}
+        if json_mode:
+            gen["responseMimeType"] = "application/json"
+        if THINKING_VARIANTS[i] is not None:
+            gen["thinkingConfig"] = THINKING_VARIANTS[i]
+        body = {"systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": gen}
+        t0 = time.time()
+        try:
+            resp = httpx.post(GEMINI_URL.format(model=model), json=body, timeout=timeout,
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+        except httpx.TimeoutException:
+            LAST.update(status="timeout", seconds=round(time.time() - t0, 1), variant=i)
+            return None
+        LAST.update(status=resp.status_code, seconds=round(time.time() - t0, 1), variant=i,
+                    error=resp.text[:300] if resp.status_code >= 400 else "")
+        if resp.status_code == 400 and "thinking" in resp.text.lower():
+            continue  # this model does not take this thinking setting; try the next one
+        if resp.status_code >= 400:
+            print("Gemini error", resp.status_code, resp.text[:300])
+            return None
+        _variant["index"] = i
+        data = resp.json()
+        parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip() or None
+    return None
 
 
 def _claude(system: str, user: str, max_tokens: int) -> str | None:
