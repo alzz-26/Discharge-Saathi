@@ -1,0 +1,377 @@
+// Discharge Saathi - voice-first flow.
+// Stages: language -> document -> confirm -> teachback -> daily.
+
+const $ = id => document.getElementById(id);
+const S = { session: null, lang: 'hi', stage: 'language', listening: false, busy: false,
+            teachIndex: 0, teachKey: null, teachTries: 0, awaitingCheckin: false, config: {} };
+
+const T = (hi, en) => (S.lang === 'en' ? en : hi);
+const SLOT = { morning: ['सुबह', 'Morning'], afternoon: ['दोपहर', 'Afternoon'], night: ['रात', 'Night'] };
+const YES = ['haan', 'han', 'ha ', 'हाँ', 'हां', 'हा', 'sahi', 'सही', 'yes', 'correct', 'theek', 'ठीक', 'confirm', 'ji'];
+const NO = ['nahi', 'nahin', 'नहीं', 'नही', 'galat', 'गलत', 'no', 'wrong'];
+const has = (t, words) => words.some(w => (' ' + t.toLowerCase() + ' ').includes(w));
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}
+
+// ------------------------------------------------------------------ chat + speech
+function bubble(role, text, cls = '') {
+  const chat = $('chat');
+  const div = document.createElement('div');
+  div.className = `bubble ${role} ${cls}`;
+  div.textContent = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+async function say(text, { cls = '' } = {}) {
+  const b = bubble('bot', text, cls);
+  b.classList.add('speaking');
+  await Voice.speak(text, S.lang);
+  b.classList.remove('speaking');
+}
+
+function setMic(state) {
+  const btn = $('micBtn');
+  btn.classList.toggle('on', state === 'listening');
+  btn.classList.toggle('wait', state === 'thinking');
+  $('micLabel').textContent = state === 'listening' ? T('सुन रहा हूँ… (रोकने के लिए दबाएँ)', 'Listening… (tap to stop)')
+    : state === 'thinking' ? T('समझ रहा हूँ…', 'Thinking…') : T('दबाकर बोलिए', 'Tap and speak');
+}
+
+async function listen() {
+  if (S.listening) { Voice.stopListening(); return; }
+  if (!Voice.canListen()) {
+    $('interim').textContent = T('इस ब्राउज़र में माइक नहीं चल रहा। नीचे बॉक्स में Wispr Flow से बोलकर लिखें।',
+      'Mic not available in this browser. Dictate into the box below with Wispr Flow.');
+    return;
+  }
+  S.listening = true; setMic('listening'); $('interim').textContent = '';
+  try {
+    const text = await Voice.listen(S.lang, S.session?.id, {
+      onInterim: t => { $('interim').textContent = t; },
+      onLevel: lvl => { $('micBtn').style.setProperty('--lvl', Math.min(1, lvl * 12)); },
+    });
+    S.listening = false; setMic('idle'); $('interim').textContent = '';
+    if (text) await handle(text);
+    else $('interim').textContent = T('कुछ सुनाई नहीं दिया, फिर से दबाकर बोलिए।', 'I did not hear anything. Tap and speak again.');
+  } catch (err) {
+    S.listening = false; setMic('idle');
+    $('interim').textContent = err.message;
+  }
+}
+
+async function handle(text) {
+  if (S.busy) return;
+  S.busy = true; setMic('thinking');
+  bubble('me', text);
+  try { await route(text); }
+  catch (err) { await say(T('माफ़ कीजिए, कुछ गड़बड़ हुई: ', 'Sorry, something went wrong: ') + err.message, { cls: 'err' }); }
+  finally { S.busy = false; if (!S.listening) setMic('idle'); }
+}
+
+async function autoListen() {
+  // After a question, start listening automatically so the patient can just answer.
+  if (Voice.canListen() && !S.listening) setTimeout(listen, 250);
+}
+
+// ------------------------------------------------------------------ stage routing
+async function route(text) {
+  const t = text.toLowerCase();
+  switch (S.stage) {
+    case 'language': return chooseLanguage(t);
+    case 'document':
+      if (has(t, ['sample', 'सैंपल', 'demo', 'डेमो', 'namuna', 'नमूना'])) return loadSample();
+      return say(T('पर्चा अपलोड करने के लिए स्क्रीन पर "पर्चा अपलोड करें" दबाइए, या डेमो के लिए "सैंपल" बोलिए।',
+        'Tap "Upload document" on the screen, or say "sample" to use the demo document.'));
+    case 'confirm':
+      if (has(t, NO)) return say(T('कोई बात नहीं। जो दवा गलत है उसका निशान हटाइए, फिर "हाँ, सही है" बोलिए।',
+        'No problem. Untick the medicine that is wrong, then say "yes, correct".'));
+      if (has(t, YES)) return confirmRecord();
+      return say(T('कृपया "हाँ, सही है" या "नहीं" बोलिए।', 'Please say "yes, correct" or "no".'));
+    case 'teachback': return answerTeachback(text);
+    default:
+      if (S.awaitingCheckin) { S.awaitingCheckin = false; return sendCheckin(text); }
+      return ask(text);
+  }
+}
+
+function setStage(stage) {
+  S.stage = stage;
+  document.querySelectorAll('#stepper li').forEach(li => {
+    const order = ['language', 'document', 'confirm', 'teachback', 'daily'];
+    const i = order.indexOf(li.dataset.stage), cur = order.indexOf(stage === 'explain' ? 'teachback' : stage);
+    li.classList.toggle('done', i < cur);
+    li.classList.toggle('current', i === cur);
+  });
+  renderActions();
+}
+
+async function start() {
+  $('welcome').hidden = true; $('chat').hidden = false; $('micDock').hidden = false;
+  S.session = await api('/api/session', { method: 'POST' });
+  setStage('language');
+  await say('नमस्ते! मैं डिस्चार्ज साथी हूँ। आप किस भाषा में बात करना पसंद करेंगे — हिंदी या इंग्लिश? Namaste! Which language would you like — Hindi or English?');
+  autoListen();
+}
+
+async function chooseLanguage(t) {
+  const en = has(t, ['english', 'इंग्लिश', 'अंग्रेज़ी', 'अंग्रेजी', 'angrezi']);
+  const hi = has(t, ['hindi', 'हिंदी', 'हिन्दी']);
+  if (!en && !hi) return say('कृपया "हिंदी" या "English" बोलिए। Please say Hindi or English.');
+  S.lang = en ? 'en' : 'hi';
+  S.session = await api(`/api/session/${S.session.id}/language`, { method: 'POST', body: JSON.stringify({ lang: S.lang }) });
+  document.documentElement.lang = S.lang;
+  setStage('document'); renderChips();
+  await say(T('बहुत अच्छा। अब अपना डिस्चार्ज समरी या पर्चा अपलोड कीजिए — फ़ोटो या PDF। डेमो के लिए "सैंपल" बोलिए।',
+    'Great. Now upload your discharge summary or prescription, as a photo or PDF. Or say "sample" for the demo.'));
+  autoListen();
+}
+
+// ------------------------------------------------------------------ documents
+async function uploadFile(file) {
+  if (!file) return;
+  bubble('me', `📄 ${file.name}`);
+  S.busy = true; setMic('thinking');
+  await say(T('पर्चा पढ़ रहा हूँ…', 'Reading your document…'));
+  try {
+    S.session = await api(`/api/session/${S.session.id}/document`, { method: 'POST', body: (() => { const f = new FormData(); f.append('file', file); return f; })() });
+    await afterExtract();
+  } catch (err) { await say(err.message, { cls: 'err' }); }
+  finally { S.busy = false; setMic('idle'); }
+}
+
+async function loadSample() {
+  S.session = await api(`/api/session/${S.session.id}/sample`, { method: 'POST' });
+  await afterExtract();
+}
+
+async function afterExtract() {
+  setStage('confirm');
+  $('panel').hidden = false;
+  renderConfirm();
+  const meds = S.session.record.medicines;
+  const unclear = meds.filter(m => m.flags.some(f => f.includes('unclear')));
+  const clear = meds.length - unclear.length;
+  let msg = T(`आपके डिस्चार्ज निर्देश मिल गए हैं। मुझे ${meds.length} दवाइयां मिलीं, जिनमें से ${clear} साफ़ लिखी हैं।`,
+    `I found your discharge instructions: ${meds.length} medicines, ${clear} of them clearly written.`);
+  for (const m of unclear) {
+    msg += T(` ${m.name} का डोज़ या समय साफ़ नहीं है, इसलिए मैं इसे शेड्यूल में नहीं जोड़ूँगा — अस्पताल से पूछ लें।`,
+      ` The dose or timing of ${m.name} is not clear, so I will not add it to your schedule. Please confirm it with the hospital.`);
+  }
+  msg += T(' स्क्रीन पर दवाइयां देखकर बताइए — क्या यह सही है? "हाँ, सही है" बोलिए।',
+    ' Please check the medicines on the screen. Is this correct? Say "yes, correct".');
+  await say(msg);
+  autoListen();
+}
+
+async function confirmRecord() {
+  const ids = [...document.querySelectorAll('.med-check:checked')].map(c => c.value);
+  S.session = await api(`/api/session/${S.session.id}/confirm`, { method: 'POST', body: JSON.stringify({ medicine_ids: ids }) });
+  $('confirmCard').hidden = true;
+  renderPanel();
+  const r = await api(`/api/session/${S.session.id}/explain`);
+  S.session = r.state;
+  setStage('teachback');
+  await say(r.reply);
+  S.teachIndex = 0;
+  await nextTeachback();
+}
+
+// ------------------------------------------------------------------ teach-back
+async function nextTeachback() {
+  const q = await api(`/api/session/${S.session.id}/teachback/${S.teachIndex}`);
+  if (q.done) {
+    S.session = q.state;
+    setStage('daily'); renderChips(); renderPanel();
+    await say(T('शाबाश! आपका रिकवरी प्लान तैयार है। अब आप कभी भी माइक दबाकर पूछ सकते हैं — जैसे "आज मुझे कौन सी दवाइयां लेनी हैं?"',
+      'Well done! Your recovery plan is ready. Tap the mic any time and ask, for example, "Which medicines do I take today?"'));
+    return;
+  }
+  S.teachKey = q.key; S.teachTries = 0;
+  await say(q.question);
+  autoListen();
+}
+
+async function answerTeachback(text) {
+  const r = await api(`/api/session/${S.session.id}/teachback`, { method: 'POST', body: JSON.stringify({ key: S.teachKey, text }) });
+  S.session = r.state;
+  await say(r.reply, { cls: r.ok ? 'good' : 'warn' });
+  S.teachTries++;
+  if (r.ok || S.teachTries >= 2) { S.teachIndex++; return nextTeachback(); }
+  autoListen();
+}
+
+// ------------------------------------------------------------------ daily companion
+async function ask(text) {
+  const r = await api(`/api/session/${S.session.id}/ask`, { method: 'POST', body: JSON.stringify({ text }) });
+  S.session = r.state;
+  renderPanel();
+  if (r.safety?.level === 'urgent') showUrgent(r.safety);
+  await say(r.reply, { cls: r.safety?.level === 'urgent' ? 'err' : '' });
+}
+
+async function startCheckin() {
+  S.awaitingCheckin = true;
+  await say(T('आज आपकी तबियत कैसी है? कोई नई तकलीफ़ या लक्षण?', 'How are you feeling today? Any new problem or symptom?'));
+  autoListen();
+}
+
+async function sendCheckin(text) {
+  const r = await api(`/api/session/${S.session.id}/checkin`, { method: 'POST', body: JSON.stringify({ text }) });
+  S.session = r.state;
+  renderPanel();
+  if (r.safety.level === 'urgent') showUrgent(r.safety);
+  await say(r.reply, { cls: r.safety.level === 'urgent' ? 'err' : r.safety.level === 'watch' ? 'warn' : 'good' });
+}
+
+function showUrgent(safety) {
+  const help = S.session.record.helpline || '';
+  const box = $('urgent');
+  box.hidden = false;
+  box.innerHTML = `<strong>⚠ ${T('चेतावनी संकेत', 'Warning sign')}</strong>
+    <p>${T('आपके पर्चे में लिखा है', 'Your document says')}: “${esc(safety.matched[0] || '')}”</p>
+    <a class="callbtn" href="tel:${esc(help.replace(/[^\d+]/g, ''))}">📞 ${T('अस्पताल को कॉल करें', 'Call hospital')} ${esc(help)}</a>
+    <a class="callbtn red" href="tel:108">🚑 108</a>
+    <p class="small">${T('परिवार को सूचना भेजी गई (डेमो)', 'Family alerted (demo)')}</p>`;
+}
+
+// ------------------------------------------------------------------ rendering
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function renderActions() {
+  const a = $('actions');
+  a.innerHTML = '';
+  if (S.stage === 'language') {
+    a.hidden = false;
+    a.append(btn('हिंदी', () => handle('हिंदी')), btn('English', () => handle('English')));
+  } else if (S.stage === 'document') {
+    a.hidden = false;
+    a.append(btn(T('📄 पर्चा अपलोड करें', '📄 Upload document'), () => $('fileInput').click(), 'primary'),
+      btn(T('डेमो सैंपल', 'Use demo sample'), () => handle(T('सैंपल', 'sample'))));
+    const link = document.createElement('a');
+    link.href = '/api/sample.pdf'; link.target = '_blank'; link.className = 'link';
+    link.textContent = T('सैंपल PDF डाउनलोड करें', 'Download the sample PDF');
+    a.append(link);
+  } else if (S.stage === 'confirm') {
+    a.hidden = false;
+    a.append(btn(T('✔ हाँ, सही है', '✔ Yes, correct'), () => handle(T('हाँ, सही है', 'yes, correct')), 'primary'));
+  } else if (S.stage === 'daily') {
+    a.hidden = false;
+    a.append(btn(T('🩺 आज की तबियत बताएं', '🩺 Daily check-in'), startCheckin, 'primary'),
+      btn(T('🔁 पूरा प्लान फिर सुनें', '🔁 Hear my plan again'), async () => {
+        const r = await api(`/api/session/${S.session.id}/explain`); await say(r.reply); setStage('daily');
+      }));
+  } else { a.hidden = true; }
+}
+
+function btn(label, fn, cls = '') {
+  const b = document.createElement('button');
+  b.textContent = label; b.className = cls; b.onclick = fn;
+  return b;
+}
+
+function renderChips() {
+  const chips = S.stage === 'daily' ? (S.lang === 'en'
+    ? ['Which medicines do I take today?', 'When is my next hospital visit?', 'Can I go for a walk?', 'What should I avoid eating?', 'I took my morning medicines', 'I have a fever']
+    : ['आज मुझे कौन सी दवाइयां लेनी हैं?', 'मेरा अगला हॉस्पिटल विज़िट कब है?', 'क्या मैं टहल सकता हूँ?', 'मुझे क्या नहीं खाना चाहिए?', 'मैंने सुबह की दवाई ले ली', 'मुझे बुखार आ रहा है'])
+    : [];
+  const box = $('chips');
+  box.innerHTML = chips.length ? `<span class="chip-label">${T('ऐसे बोलकर पूछें', 'Try saying')}:</span>` : '';
+  chips.forEach(c => { const b = btn(`“${c}”`, () => handle(c), 'chip'); box.append(b); });
+}
+
+function renderConfirm() {
+  const r = S.session.record;
+  const card = $('confirmCard');
+  card.hidden = false;
+  card.innerHTML = `<h2>${T('जांचें: पर्चे से निकाली जानकारी', 'Check: what I read from your document')}</h2>
+    <p class="meta">${esc(r.patient.name)} · ${esc(r.patient.age)} ${T('वर्ष', 'yrs')} · ${esc(r.hospital)}<br>
+    ${esc(r.procedure || r.diagnosis)}</p>
+    <table class="meds"><thead><tr><th></th><th>${T('दवा', 'Medicine')}</th><th>${T('कब', 'When')}</th><th>${T('कितने दिन', 'Days')}</th></tr></thead><tbody>
+    ${r.medicines.map(m => {
+      const blocked = m.flags.some(f => f.includes('unclear'));
+      return `<tr class="${blocked ? 'flag' : ''}">
+        <td><input type="checkbox" class="med-check" value="${m.id}" ${blocked ? 'disabled' : 'checked'}></td>
+        <td><strong>${esc(m.name)} ${esc(m.strength)}</strong><br><small>${esc(m.dose)} ${m.food ? '· ' + (m.food === 'before' ? T('खाने से पहले', 'before food') : T('खाने के बाद', 'after food')) : ''} ${m.prn ? '· ' + T('ज़रूरत पर', 'only if needed') : ''}</small>
+        ${m.flags.length ? `<div class="flags">⚠ ${m.flags.map(esc).join(', ')}${blocked ? ' — ' + T('अस्पताल से पूछें', 'confirm with hospital') : ''}</div>` : ''}</td>
+        <td>${m.slots.map(s => SLOT[s][S.lang === 'en' ? 1 : 0]).join(', ') || '—'}</td>
+        <td>${m.duration_days ?? '—'}</td></tr>`;
+    }).join('')}</tbody></table>
+    <p class="meta">${T('तरीका', 'Read using')}: ${esc(r.text_method)} → ${esc(r.extraction_method)}. ${T('पुष्टि के बिना कोई दवा शेड्यूल में नहीं जाती।', 'No medicine enters the schedule until you confirm it.')}</p>`;
+}
+
+function renderPanel() {
+  const st = S.session, r = st.record;
+  if (!r || S.stage === 'confirm') return;
+  $('panel').hidden = false;
+  const active = r.medicines.filter(m => m.verified && m.slots.length);
+  const pending = r.medicines.filter(m => !m.verified || !m.slots.length);
+
+  $('scheduleCard').hidden = false;
+  $('scheduleCard').innerHTML = `<h2>💊 ${T('आज का दवा शेड्यूल', "Today's medicine schedule")}</h2>` +
+    ['morning', 'afternoon', 'night'].map(s => {
+      const ms = active.filter(m => m.slots.includes(s));
+      if (!ms.length) return '';
+      return `<div class="slot"><h3>${SLOT[s][S.lang === 'en' ? 1 : 0]}</h3>${ms.map(m => {
+        const done = st.taken[`${m.id}:${s}`];
+        return `<div class="dose ${done ? 'taken' : ''}"><span>${done ? '✅' : '⬜'}</span>
+          <div><strong>${esc(m.name)} ${esc(m.strength)}</strong> · ${esc(m.dose)}
+          <small>${m.food ? (m.food === 'before' ? T('खाने से पहले', 'before food') : T('खाने के बाद', 'after food')) : ''}${m.prn ? ' · ' + T('सिर्फ़ दर्द/बुखार पर', 'only if pain/fever') : ''}</small></div></div>`;
+      }).join('')}</div>`;
+    }).join('') +
+    (pending.length ? `<div class="pending">⚠ ${T('अस्पताल से पुष्टि बाकी', 'Awaiting hospital confirmation')}: ${pending.map(m => esc(m.name)).join(', ')}</div>` : '');
+
+  const f = r.followup;
+  $('followCard').hidden = !f.date;
+  $('followCard').innerHTML = `<h2>📅 ${T('अगली अस्पताल विज़िट', 'Next hospital visit')}</h2>
+    <p class="big-date">${esc(fmtDate(f.date))} · ${esc(f.time)}</p><p>${esc(f.place)}</p>
+    ${f.bring ? `<p class="small">${T('साथ ले जाएं', 'Bring')}: ${esc(f.bring)}</p>` : ''}`;
+
+  $('careCard').hidden = false;
+  $('careCard').innerHTML = `<h2>📋 ${T('देखभाल के निर्देश', 'Care instructions')}</h2>
+    ${section(T('खाना', 'Food'), r.diet)}${section(T('घाव', 'Wound'), r.wound_care)}${section(T('चलना-फिरना', 'Activity'), r.activity)}
+    ${section(T('⚠ इन लक्षणों पर तुरंत अस्पताल', '⚠ Go to hospital immediately if'), r.warning_signs.map(w => w.text), 'warnlist')}`;
+
+  $('familyCard').hidden = false;
+  $('familyCard').innerHTML = `<h2>👪 ${T('परिवार के लिए (सहमति से)', 'Family view (with consent)')}</h2>
+    <p class="small">${T('दवा ली गई', 'Doses taken')}: ${Object.keys(st.taken).length} · ${T('टीच-बैक', 'Teach-back')}: ${Object.values(st.teachback).flat().filter(Boolean).length}/${Object.values(st.teachback).flat().length || 0} ${T('सही', 'correct')}</p>
+    ${st.checkins.length ? `<ul class="log">${st.checkins.slice(-5).reverse().map(c => `<li class="${c.level}"><b>${esc(c.at.slice(11))}</b> “${esc(c.said)}” → ${esc(c.level)}</li>`).join('')}</ul>` : `<p class="small">${T('अभी कोई चेक-इन नहीं', 'No check-ins yet')}</p>`}
+    ${st.alerts.length ? `<p class="alert-line">🔔 ${st.alerts.length} ${T('अलर्ट भेजा गया', 'alert(s) sent')}</p>` : ''}`;
+}
+
+function section(title, items, cls = '') {
+  if (!items?.length) return '';
+  return `<h3>${title}</h3><ul class="${cls}">${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  return new Date(iso + 'T00:00:00').toLocaleDateString(S.lang === 'en' ? 'en-IN' : 'hi-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// ------------------------------------------------------------------ boot
+async function boot() {
+  try {
+    S.config = await api('/api/config');
+    Voice.setConfig(S.config);
+    $('voiceBadge').textContent = '🎙 ' + (S.config.wispr_enabled ? 'Wispr Flow API' : 'Browser voice · Wispr key not set');
+    $('voiceBadge').classList.toggle('on', S.config.wispr_enabled);
+    $('aiBadge').textContent = S.config.claude_enabled ? '✦ Claude on' : '✦ Rules engine · Claude key not set';
+  } catch (e) { console.error(e); }
+  $('startBtn').onclick = start;
+  $('micBtn').onclick = listen;
+  $('fileInput').onchange = e => uploadFile(e.target.files[0]);
+  $('typeForm').onsubmit = e => {
+    e.preventDefault();
+    const v = $('typeInput').value.trim();
+    if (v) { $('typeInput').value = ''; handle(v); }
+  };
+  setMic('idle');
+}
+boot();

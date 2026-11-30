@@ -1,0 +1,259 @@
+"""Discharge Saathi - FastAPI server.
+
+Serves the voice-first web app and a small JSON API. State is kept in memory per session
+(a prototype choice; the production design uses PostgreSQL - see docs/ARCHITECTURE.md).
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import assistant, wispr
+from .extract import extract_text, parse_record
+from .sample_data import SAMPLE_DISCHARGE_TEXT
+
+STATIC = Path(__file__).parent / "static"
+app = FastAPI(title="Discharge Saathi")
+SESSIONS: dict[str, dict] = {}
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def _session(sid: str) -> dict:
+    s = SESSIONS.get(sid)
+    if not s:
+        raise HTTPException(404, "Session not found. Please reload the page.")
+    return s
+
+
+def _record(s: dict) -> dict:
+    if not s.get("record"):
+        raise HTTPException(400, "Upload a discharge document first.")
+    return s["record"]
+
+
+def _public_state(s: dict) -> dict:
+    rec = s.get("record")
+    return {
+        "id": s["id"], "lang": s["lang"], "stage": s["stage"],
+        "record": {k: v for k, v in rec.items() if k != "source_text"} if rec else None,
+        "taken": s["taken"], "checkins": s["checkins"], "alerts": s["alerts"],
+        "conversation": s["conversation"][-30:], "teachback": s["teachback"],
+    }
+
+
+class LangIn(BaseModel):
+    lang: str
+
+
+class TextIn(BaseModel):
+    text: str
+
+
+class ConfirmIn(BaseModel):
+    medicine_ids: list[str]
+
+
+class TeachIn(BaseModel):
+    key: str
+    text: str
+
+
+class AudioIn(BaseModel):
+    audio_b64: str
+    lang: str = "hi"
+    session_id: str | None = None
+
+
+# ---------------------------------------------------------------- config & sessions
+@app.on_event("startup")
+async def _startup() -> None:
+    await wispr.warmup()
+
+
+@app.get("/api/config")
+def config() -> dict:
+    return {
+        "wispr_enabled": wispr.wispr_enabled(),
+        "claude_enabled": bool(os.getenv("ANTHROPIC_API_KEY")),
+        "voice_engine": "Wispr Flow API" if wispr.wispr_enabled() else "Browser speech recognition",
+    }
+
+
+@app.post("/api/session")
+def new_session() -> dict:
+    sid = uuid.uuid4().hex[:10]
+    SESSIONS[sid] = {"id": sid, "lang": "hi", "stage": "language", "record": None, "taken": {},
+                     "checkins": [], "alerts": [], "conversation": [], "teachback": {}}
+    return _public_state(SESSIONS[sid])
+
+
+@app.get("/api/session/{sid}")
+def get_session(sid: str) -> dict:
+    return _public_state(_session(sid))
+
+
+@app.post("/api/session/{sid}/language")
+def set_language(sid: str, body: LangIn) -> dict:
+    s = _session(sid)
+    s["lang"] = "en" if body.lang.startswith("en") else "hi"
+    s["stage"] = "document"
+    return _public_state(s)
+
+
+# ---------------------------------------------------------------- documents
+def _load_record(s: dict, text: str, method: str) -> dict:
+    record = parse_record(text)
+    record["text_method"] = method
+    s["record"] = record
+    s["stage"] = "confirm"
+    s["taken"] = {}
+    return _public_state(s)
+
+
+@app.post("/api/session/{sid}/document")
+async def upload_document(sid: str, file: UploadFile = File(...)) -> dict:
+    s = _session(sid)
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(413, "File is too large (max 15 MB).")
+    try:
+        text, method = extract_text(file.filename or "", data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if len(text.strip()) < 30:
+        raise HTTPException(422, "I could not read this document clearly. Please upload a clearer photo.")
+    return _load_record(s, text, method)
+
+
+@app.post("/api/session/{sid}/sample")
+def use_sample(sid: str) -> dict:
+    return _load_record(_session(sid), SAMPLE_DISCHARGE_TEXT, "sample")
+
+
+@app.get("/api/sample.pdf")
+def sample_pdf() -> Response:
+    """A printable fictional discharge summary, so the upload flow can be demoed for real."""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox(fitz.Rect(50, 45, 545, 800), SAMPLE_DISCHARGE_TEXT, fontsize=10, fontname="helv")
+    return Response(doc.tobytes(), media_type="application/pdf",
+                    headers={"Content-Disposition": "inline; filename=sample-discharge-summary.pdf"})
+
+
+@app.post("/api/session/{sid}/confirm")
+def confirm(sid: str, body: ConfirmIn) -> dict:
+    """Patient/caregiver confirms extracted medicines. Unclear ones can never become active."""
+    s = _session(sid)
+    rec = _record(s)
+    for m in rec["medicines"]:
+        blocked = any(f in m["flags"] for f in ("timing unclear", "dose unclear"))
+        m["verified"] = m["id"] in body.medicine_ids and not blocked
+    s["stage"] = "explain"
+    return _public_state(s)
+
+
+@app.get("/api/session/{sid}/explain")
+def explain(sid: str) -> dict:
+    s = _session(sid)
+    text = assistant.explain_plan(_record(s), s["lang"])
+    s["conversation"].append({"role": "assistant", "text": text, "at": _now()})
+    s["stage"] = "teachback"
+    return {"reply": text, "state": _public_state(s)}
+
+
+# ---------------------------------------------------------------- conversation
+def _log_safety(s: dict, text: str, safety: dict) -> None:
+    s["checkins"].append({"at": _now(), "said": text, "level": safety["level"]})
+    if safety["level"] == "urgent":
+        s["alerts"].append({"at": _now(), "said": text, "matched": safety["matched"],
+                            "to": "Family caregiver + hospital helpline (simulated)"})
+
+
+@app.post("/api/session/{sid}/ask")
+def ask(sid: str, body: TextIn) -> dict:
+    s = _session(sid)
+    rec = _record(s)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "I did not hear anything.")
+    s["conversation"].append({"role": "patient", "text": text, "at": _now()})
+    result = assistant.respond(rec, text, s["lang"], s["taken"])
+    if result.get("safety"):
+        _log_safety(s, text, result["safety"])
+    s["conversation"].append({"role": "assistant", "text": result["reply"], "at": _now()})
+    return {**result, "state": _public_state(s)}
+
+
+@app.post("/api/session/{sid}/checkin")
+def checkin(sid: str, body: TextIn) -> dict:
+    s = _session(sid)
+    rec = _record(s)
+    text = body.text.strip()
+    s["conversation"].append({"role": "patient", "text": text, "at": _now()})
+    safety = assistant.check_symptoms(rec, text, s["lang"])
+    if safety["level"] == "ok":
+        intent = assistant.detect_intent(text)
+        msg = ("यह सुनकर अच्छा लगा! आराम कीजिए और दवाइयां समय पर लीजिए।" if s["lang"] == "hi"
+               else "Glad to hear that! Rest and take your medicines on time.") if intent == "feeling_ok" else (
+            "धन्यवाद, मैंने दर्ज कर लिया।" if s["lang"] == "hi" else "Thank you, I have noted that.")
+        safety = {**safety, "message": msg}
+    _log_safety(s, text, safety)
+    s["conversation"].append({"role": "assistant", "text": safety["message"], "at": _now()})
+    return {"reply": safety["message"], "safety": safety, "state": _public_state(s)}
+
+
+@app.get("/api/session/{sid}/teachback/{index}")
+def teachback_question(sid: str, index: int) -> dict:
+    s = _session(sid)
+    if index >= len(assistant.TEACHBACK):
+        s["stage"] = "daily"
+        return {"done": True, "state": _public_state(s)}
+    q = assistant.TEACHBACK[index]
+    s["conversation"].append({"role": "assistant", "text": q[s["lang"]], "at": _now()})
+    return {"done": False, "key": q["key"], "question": q[s["lang"]]}
+
+
+@app.post("/api/session/{sid}/teachback")
+def teachback_answer(sid: str, body: TeachIn) -> dict:
+    s = _session(sid)
+    rec = _record(s)
+    s["conversation"].append({"role": "patient", "text": body.text, "at": _now()})
+    ok = assistant.check_teachback(rec, body.key, body.text)
+    s["teachback"].setdefault(body.key, []).append(ok)
+    reply = assistant.teachback_feedback(rec, body.key, ok, s["lang"])
+    s["conversation"].append({"role": "assistant", "text": reply, "at": _now()})
+    return {"ok": ok, "reply": reply, "state": _public_state(s)}
+
+
+# ---------------------------------------------------------------- voice
+@app.post("/api/transcribe")
+async def transcribe(body: AudioIn) -> dict:
+    dictionary: list[str] = []
+    if body.session_id and body.session_id in SESSIONS and SESSIONS[body.session_id].get("record"):
+        dictionary = [m["name"] for m in SESSIONS[body.session_id]["record"]["medicines"]]
+    languages = ["en"] if body.lang == "en" else ["hi", "en"]
+    try:
+        return await wispr.transcribe(body.audio_b64, languages, dictionary)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+# ---------------------------------------------------------------- static app
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
