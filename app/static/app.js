@@ -92,13 +92,14 @@ async function route(text) {
     case 'language': return chooseLanguage(t);
     case 'document':
       if (S.dictating) return addDictation(text);
-      if (has(t, ['sample', 'सैंपल', 'demo', 'डेमो', 'namuna', 'नमूना'])) return loadSample();
+      if (has(t, ['sample', 'सैंपल', 'demo', 'डेमो', 'namuna', 'नमूना'])) return loadSample(sampleNumber(t));
       if (has(t, ['read', 'tell', 'speak', 'padh', 'पढ़', 'बोलकर', 'bolkar', 'bata', 'बता', 'sunao', 'सुन'])) return startDictation();
       return say(T('पर्चा अपलोड कीजिए, "पढ़कर सुनाऊँगा" बोलकर पर्चा पढ़िए, या डेमो के लिए "सैंपल" बोलिए।',
         'Upload the document, say "read it" to read the paper aloud, or say "sample" for the demo.'));
     case 'confirm':
-      if (has(t, NO)) return say(T('कोई बात नहीं। जो दवा गलत है उसका निशान हटाइए, फिर "हाँ, सही है" बोलिए।',
-        'No problem. Untick the medicine that is wrong, then say "yes, correct".'));
+      if (has(t, ['another', 'new document', 'different', 'try again', 'dusra', 'दूसरा', 'naya', 'नया', 'फिर से'])) return goToStage('document', true);
+      if (has(t, NO)) return say(T('कोई बात नहीं। अगर बस एक दवा गलत है, तो उसका निशान हटाकर "हाँ, सही है" बोलिए। पूरा पर्चा फिर से देना है तो "दूसरा पर्चा" बोलिए या नीचे बटन दबाइए।',
+        'No problem. If just one medicine is wrong, untick it and say "yes, correct". To start again with another document, say "another document" or tap the button below.'), { cls: 'warn' });
       if (has(t, YES)) return confirmRecord();
       return say(T('कृपया "हाँ, सही है" या "नहीं" बोलिए।', 'Please say "yes, correct" or "no".'));
     case 'teachback': return answerTeachback(text);
@@ -125,8 +126,8 @@ function setStage(stage) {
 }
 
 // Completed steps are clickable, so the patient can go back: new paper, re-check medicines, redo the quiz.
-async function goToStage(stage) {
-  if ($('chat').hidden || S.busy || S.listening) return;
+async function goToStage(stage, fromVoice = false) {
+  if ($('chat').hidden || S.listening || (S.busy && !fromVoice)) return;
   const i = ORDER.indexOf(stage);
   if (stage === S.stage) return;
   if (i > (S.reached || 0)) {
@@ -190,7 +191,7 @@ async function uploadFile(file) {
   try {
     S.session = await api(`/api/session/${S.session.id}/document`, { method: 'POST', body: (() => { const f = new FormData(); f.append('file', file); return f; })() });
     await afterExtract();
-  } catch (err) { await say(err.message, { cls: 'err' }); }
+  } catch (err) { await sayExtractError(err); }
   finally { S.busy = false; setMic('idle'); }
 }
 
@@ -233,9 +234,28 @@ async function addDictation(text) {
   }
 }
 
-async function loadSample() {
-  S.session = await api(`/api/session/${S.session.id}/sample`, { method: 'POST' });
-  await afterExtract();
+async function loadSample(n = 1) {
+  try {
+    S.session = await api(`/api/session/${S.session.id}/sample?n=${n}`, { method: 'POST' });
+    await afterExtract();
+  } catch (err) { await sayExtractError(err); }
+}
+
+function sampleNumber(t) {
+  if (has(t, [' 3', 'three', 'teen', 'तीन', 'photo', 'फ़ोटो', 'फोटो', 'pneumonia', 'irfan'])) return 3;
+  if (has(t, [' 2', 'two', 'do ', 'दो', 'heart', 'दिल', 'cardiac', 'sunita'])) return 2;
+  return 1;
+}
+
+// When a document gives no medicines, say so clearly and keep the patient on the Document step.
+async function sayExtractError(err) {
+  if (err.message === 'NO_MEDICINES') {
+    setStage('document');
+    await say(T('इस पर्चे में मुझे कोई दवा नहीं मिली। कृपया दवाइयों वाले हिस्से की साफ़ फ़ोटो लीजिए, कोई दूसरी फ़ाइल चुनिए, "पढ़कर सुनाऊँगा" बोलिए, या कोई सैंपल आज़माइए।',
+      "I couldn't find any medicines in this document. Please try a clearer photo of the medicine list, another file, say \"read it\" to read it aloud, or try one of the samples."), { cls: 'warn' });
+    return;
+  }
+  await say(err.message, { cls: 'err' });
 }
 
 async function afterExtract() {
@@ -378,15 +398,31 @@ function renderActions() {
       return;
     }
     a.append(btn(T('📄 पर्चा अपलोड करें', '📄 Upload document'), () => $('fileInput').click(), 'primary'),
-      btn(T('🎙 पढ़कर सुनाऊँ', '🎙 Read it to me'), () => handle(T('पढ़कर सुनाऊँगा', 'read it'))),
-      btn(T('डेमो सैंपल', 'Use demo sample'), () => handle(T('सैंपल', 'sample'))));
-    const link = document.createElement('a');
-    link.href = '/api/sample.pdf'; link.target = '_blank'; link.className = 'link';
-    link.textContent = T('सैंपल PDF डाउनलोड करें', 'Download the sample PDF');
-    a.append(link);
+      btn(T('🎙 पढ़कर सुनाऊँ', '🎙 Read it to me'), () => handle(T('पढ़कर सुनाऊँगा', 'read it'))));
+    // Three fictional demo documents of different kinds, each usable directly or downloadable.
+    const samples = [
+      [1, T('सैंपल 1 · सर्जरी (PDF)', 'Sample 1 · Surgery (PDF)'), '/api/sample/1.pdf'],
+      [2, T('सैंपल 2 · हार्ट कार्ड (PDF)', 'Sample 2 · Heart card (PDF)'), '/api/sample/2.pdf'],
+      [3, T('सैंपल 3 · फ़ोटो पर्चा (OCR)', 'Sample 3 · Photo prescription (OCR)'), '/api/sample/3.jpg'],
+    ];
+    const box = document.createElement('div');
+    box.className = 'samples';
+    box.innerHTML = `<span class="small">${T('डेमो सैंपल (काल्पनिक):', 'Demo samples (fictional):')}</span>`;
+    for (const [n, label, file] of samples) {
+      const row = document.createElement('span');
+      row.className = 'sample-row';
+      row.append(btn(label, () => handle(`${T('सैंपल', 'sample')} ${n}`)));
+      const dl = document.createElement('a');
+      dl.href = file; dl.target = '_blank'; dl.className = 'link'; dl.textContent = T('फ़ाइल', 'file');
+      dl.title = T('डाउनलोड करके "पर्चा अपलोड करें" से आज़माइए', 'Download it and try it with "Upload document"');
+      row.append(dl);
+      box.append(row);
+    }
+    a.append(box);
   } else if (S.stage === 'confirm') {
     a.hidden = false;
-    a.append(btn(T('✔ हाँ, सही है', '✔ Yes, correct'), () => handle(T('हाँ, सही है', 'yes, correct')), 'primary'));
+    a.append(btn(T('✔ हाँ, सही है', '✔ Yes, correct'), () => handle(T('हाँ, सही है', 'yes, correct')), 'primary'),
+      btn(T('✗ नहीं, दूसरा पर्चा दूँगा', '✗ No, try another document'), () => handle(T('दूसरा पर्चा', 'another document'))));
   } else if (S.stage === 'daily') {
     a.hidden = false;
     a.append(btn(T('🩺 आज की तबियत बताएं', '🩺 Daily check-in'), startCheckin, 'primary'),

@@ -91,6 +91,26 @@ def med_label(m: dict) -> str:
     return f"{m['name']} {m['strength']}".strip()
 
 
+def fmt_duration(days: int, lang: str) -> str:
+    """360 -> '12 months'; anything under 60 days stays exact ('14 days')."""
+    if days >= 60 and days % 30 == 0:
+        n = days // 30
+        return f"{n} महीने" if lang == "hi" else f"{n} months"
+    return f"{days} दिन" if lang == "hi" else f"{days} days"
+
+
+HI_REASONS = {"pain or fever": "दर्द या बुखार", "fever": "बुखार", "chest pain": "सीने में दर्द", "pain": "दर्द"}
+
+
+def prn_reason(m: dict, lang: str) -> str:
+    """'only if chest pain' for an as-needed (SOS) medicine, taken from the prescription text."""
+    found = re.search(r"if ([a-z ]+?)(?:\s*$|\s*[-,.(])", (m.get("instruction") or "").lower() + " ")
+    reason = found.group(1).strip() if found else ""
+    if lang == "hi":
+        return f"सिर्फ़ {HI_REASONS.get(reason, reason) or 'ज़रूरत'} होने पर"
+    return f"only if {reason}" if reason else "only when needed"
+
+
 def med_sentence(m: dict, lang: str) -> str:
     slots = m.get("slots", [])
     if lang == "hi":
@@ -101,27 +121,28 @@ def med_sentence(m: dict, lang: str) -> str:
         parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") and m["dose"] != m["strength"] else med_label(m), when, food]
         s = ", ".join(p for p in parts if p)
         if m.get("prn"):
-            s += " — सिर्फ़ दर्द या बुखार होने पर"
+            s += " — " + prn_reason(m, "hi")
         if m.get("duration_days"):
-            s += f", {m['duration_days']} दिन तक"
+            s += f", {fmt_duration(m['duration_days'], 'hi')} तक"
         return s + "।"
     when = " and ".join(EN_SLOT[s] for s in slots)
     food = {"before": "before food", "after": "after food"}.get(m.get("food", ""), "")
     parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") and m["dose"] != m["strength"] else med_label(m), when, food]
     s = ", ".join(p for p in parts if p)
     if m.get("prn"):
-        s += " - only if you have pain or fever"
+        s += " - " + prn_reason(m, "en")
     if m.get("duration_days"):
-        s += f", for {m['duration_days']} days"
+        s += f", for {fmt_duration(m['duration_days'], 'en')}"
     return s + "."
 
 
 def active_meds(record: dict) -> list[dict]:
-    return [m for m in record.get("medicines", []) if m.get("verified") and m.get("slots")]
+    """Confirmed medicines: scheduled ones and 'only if needed' (SOS) ones."""
+    return [m for m in record.get("medicines", []) if m.get("verified") and (m.get("slots") or m.get("prn"))]
 
 
 def pending_meds(record: dict) -> list[dict]:
-    return [m for m in record.get("medicines", []) if not m.get("verified") or not m.get("slots")]
+    return [m for m in record.get("medicines", []) if not (m.get("verified") and (m.get("slots") or m.get("prn")))]
 
 
 def day_number(record: dict, today: date | None = None) -> int:
@@ -186,12 +207,17 @@ def answer_medicines(record: dict, text: str, lang: str, taken: dict) -> str:
             done = taken.get(f"{m['id']}:{s}")
             food = {"before": "खाने से पहले" if lang == "hi" else "before food",
                     "after": "खाने के बाद" if lang == "hi" else "after food"}.get(m["food"], "")
-            extra = (" (सिर्फ़ दर्द या बुखार हो तो)" if lang == "hi" else " (only if pain or fever)") if m["prn"] else ""
+            extra = f" ({prn_reason(m, lang)})" if m["prn"] else ""
             tick = (" — ले ली ✓" if lang == "hi" else " - taken ✓") if done else ""
             dose = "" if m["dose"] == m["strength"] else m["dose"]
-            names.append(f"{med_label(m)} {dose} {food}{extra}{tick}".replace("  ", " ").replace(" ;", ";"))
+            names.append(f"{med_label(m)} {dose} {food}{extra}{tick}".replace("  ", " ").strip())
         label = HI_SLOT[s] if lang == "hi" else EN_SLOT[s].capitalize()
         lines.append(f"{label}: " + "; ".join(names))
+    as_needed = [m for m in meds if m["prn"] and not m["slots"]]
+    if as_needed and not slot:
+        label = "ज़रूरत पड़ने पर" if lang == "hi" else "Only if needed"
+        lines.append(f"{label}: " + "; ".join(f"{med_label(m)} {m['dose']} ({prn_reason(m, lang)})".replace("  ", " ")
+                                             for m in as_needed))
     if not lines:
         return "इस समय के लिए कोई दवा नहीं लिखी है।" if lang == "hi" else "No medicine is prescribed for that time."
     pend = pending_meds(record)
@@ -331,8 +357,8 @@ TEACHBACK = [
      "hi": "चलिए एक बार जांच लेते हैं कि सब याद है। बताइए, आपकी अगली अस्पताल विज़िट कब है?",
      "en": "Let's check you remember. When is your next hospital visit?"},
     {"key": "diet",
-     "hi": "बहुत बढ़िया। अब बताइए, क्या आप अगले दो हफ़्ते तला हुआ खाना खा सकते हैं?",
-     "en": "Great. Now tell me, can you eat fried food for the next two weeks?"},
+     "hi": "बहुत बढ़िया। अब बताइए, क्या आप अभी तला हुआ, तेल वाला खाना खा सकते हैं?",
+     "en": "Great. Now tell me, can you eat fried, oily food right now?"},
 ]
 
 
@@ -370,8 +396,10 @@ def teachback_feedback(record: dict, key: str, ok: bool, lang: str) -> str:
     if key == "visit":
         return ("थोड़ा सा गलत। " if lang == "hi" else "Not quite. ") + answer_next_visit(record, lang) + (
             " एक बार फिर बताइए, अगली विज़िट कब है?" if lang == "hi" else " Please tell me again: when is your next visit?")
-    return ("नहीं, दो हफ़्ते तक तला हुआ, तेल वाला और मसालेदार खाना मना है। हल्का खाना ही खाइए।" if lang == "hi"
-            else "No - fried, oily and spicy food must be avoided for two weeks. Eat light food.")
+    diet = simplify(record.get("diet", []), lang)
+    rule = next((d for d in diet if any(w in d.lower() for w in ("fried", "तला", "oily", "तेल"))), diet[0] if diet else "")
+    return ((f"नहीं। आपके पर्चे में लिखा है: {rule}" if rule else "नहीं, अभी तला हुआ खाना मना है।") if lang == "hi"
+            else (f"No. Your paper says: {rule}" if rule else "No, avoid fried food for now."))
 
 
 # ---------------------------------------------------------------- optional Claude answers

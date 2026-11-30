@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from . import assistant, llm, wispr
 from .extract import extract_text, parse_record, parse_spoken
-from .sample_data import SAMPLE_DISCHARGE_TEXT
+from .sample_data import SAMPLES
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Discharge Saathi")
@@ -136,6 +136,9 @@ def set_language(sid: str, body: LangIn) -> dict:
 # ---------------------------------------------------------------- documents
 def _load_record(s: dict, text: str, method: str, record: dict | None = None) -> dict:
     record = record or parse_record(text)
+    if not record["medicines"]:
+        # Never show an empty confirm screen: tell the patient what to do instead.
+        raise HTTPException(422, "NO_MEDICINES")
     record["text_method"] = method
     s["record"] = record
     s["stage"] = "confirm"
@@ -182,21 +185,79 @@ def dictate(sid: str, body: TextIn) -> dict:
     return state
 
 
-@app.post("/api/session/{sid}/sample")
-def use_sample(sid: str) -> dict:
-    return _load_record(_session(sid), SAMPLE_DISCHARGE_TEXT, "sample")
+def _sample(n: int) -> dict:
+    if n not in SAMPLES:
+        raise HTTPException(404, "No such sample.")
+    return SAMPLES[n]
 
 
-@app.get("/api/sample.pdf")
-def sample_pdf() -> Response:
-    """A printable fictional discharge summary, so the upload flow can be demoed for real."""
+def _sample_pdf_bytes(n: int) -> bytes:
     import fitz
 
     doc = fitz.open()
     page = doc.new_page(width=595, height=842)
-    page.insert_textbox(fitz.Rect(50, 45, 545, 800), SAMPLE_DISCHARGE_TEXT, fontsize=10, fontname="helv")
-    return Response(doc.tobytes(), media_type="application/pdf",
-                    headers={"Content-Disposition": "inline; filename=sample-discharge-summary.pdf"})
+    page.insert_textbox(fitz.Rect(50, 45, 545, 800), _sample(n)["text"], fontsize=10, fontname="helv")
+    return doc.tobytes()
+
+
+def _sample_photo_bytes(n: int) -> bytes:
+    """Render the sample like a slightly tilted, grainy phone photo, so OCR has real work to do."""
+    import io
+    import random
+
+    import fitz
+    from PIL import Image, ImageFilter
+
+    page = fitz.open(stream=_sample_pdf_bytes(n), filetype="pdf")[0]
+    img = Image.open(io.BytesIO(page.get_pixmap(dpi=170).tobytes("png"))).convert("RGB")
+    img = img.rotate(1.2, expand=True, fillcolor=(236, 230, 216)).filter(ImageFilter.GaussianBlur(0.6))
+    px = img.load()
+    rnd = random.Random(n)
+    for _ in range(img.width * img.height // 40):
+        x, y = rnd.randrange(img.width), rnd.randrange(img.height)
+        v = rnd.randint(-28, 28)
+        r, g, b = px[x, y]
+        px[x, y] = (max(0, min(255, r + v)), max(0, min(255, g + v)), max(0, min(255, b + v)))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=80)
+    return out.getvalue()
+
+
+@app.get("/api/samples")
+def list_samples() -> list[dict]:
+    return [{"n": n, "title": v["title"], "patient": v["patient"], "kind": v["kind"], "note": v["note"],
+             "file": f"/api/sample/{n}.{'jpg' if v['kind'] == 'photo' else 'pdf'}"} for n, v in SAMPLES.items()]
+
+
+@app.post("/api/session/{sid}/sample")
+def use_sample(sid: str, n: int = 1) -> dict:
+    smp = _sample(n)
+    if smp["kind"] == "photo":
+        # Run the photo through the same OCR path as a real upload (falls back to text if OCR is absent).
+        try:
+            text, method = extract_text("sample.jpg", _sample_photo_bytes(n))
+            if len(text.strip()) > 30:
+                return _load_record(_session(sid), text, f"sample photo → {method}")
+        except (ValueError, OSError, RuntimeError):
+            pass
+    return _load_record(_session(sid), smp["text"], f"sample {n}")
+
+
+@app.get("/api/sample.pdf")
+def sample_pdf() -> Response:
+    return sample_file(1, "pdf")
+
+
+@app.get("/api/sample/{n}.{ext}")
+def sample_file(n: int, ext: str) -> Response:
+    """Downloadable fictional documents, so the upload flow can be demoed for real."""
+    if ext == "pdf":
+        return Response(_sample_pdf_bytes(n), media_type="application/pdf",
+                        headers={"Content-Disposition": f"inline; filename=sample-{n}-discharge.pdf"})
+    if ext in ("jpg", "jpeg"):
+        return Response(_sample_photo_bytes(n), media_type="image/jpeg",
+                        headers={"Content-Disposition": f"inline; filename=sample-{n}-photo.jpg"})
+    raise HTTPException(404, "Use .pdf or .jpg")
 
 
 @app.post("/api/session/{sid}/confirm")

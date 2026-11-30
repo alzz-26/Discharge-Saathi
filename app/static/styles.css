@@ -196,3 +196,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
   color: #fff; text-decoration: none; font-weight: 700; }
 .callbtn.red { background: #6b140b; }
 .foot { text-align: center; color: var(--muted); font-size: 13px; padding: 0 20px 24px; }
+.samples { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; padding-top: 6px; border-top: 1px dashed var(--line); }
+.samples .small { width: 100%; }
+.sample-row { display: inline-flex; align-items: center; gap: 6px; }
+.sample-row button { font-size: 14px; padding: 7px 12px; }

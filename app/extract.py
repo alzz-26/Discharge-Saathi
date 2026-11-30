@@ -31,6 +31,7 @@ SYMPTOM_KEYWORDS: dict[str, list[str]] = {
     "chest": ["chest", "seene", "seena", "सीने", "सीना", "छाती"],
     "bleeding": ["bleeding", "blood", "khoon", "खून"],
     "pain": ["pain", "dard", "दर्द"],
+    "fainting": ["faint", "behosh", "बेहोश", "chakkar", "चक्कर", "dizzy", "confusion", "confused"],
 }
 
 
@@ -126,10 +127,14 @@ def build_medicine(name_part: str, instruction: str, duration_text: str, raw: st
 
     freq = parse_frequency(instruction)
     dose = parse_dose(instruction) or parse_dose(name_part)
+    pattern = re.search(r"\b(\d)-(\d)-(\d)\b", instruction)
+    if not dose and pattern and form.lower() in ("tab", "tablet", "cap", "capsule"):
+        # "1-0-1" = 1 tablet morning, none afternoon, 1 at night
+        dose = f"{max(int(x) for x in pattern.groups())} {'tablet' if form.lower().startswith('tab') else 'capsule'}"
     duration_days = parse_duration_days(duration_text or instruction)
 
     flags = []
-    if not freq["slots"]:
+    if not freq["slots"] and not freq["prn"]:
         flags.append("timing unclear")
     if not dose and form.lower() not in ("syp", "syrup"):
         flags.append("dose unclear")
@@ -159,7 +164,7 @@ def build_medicine(name_part: str, instruction: str, duration_text: str, raw: st
 SECTION_PATTERNS = [
     ("medicines", r"medic|prescri|\brx\b|drugs"),
     ("diet", r"diet|food advice|nutrition"),
-    ("wound_care", r"wound|dressing|incision"),
+    ("wound_care", r"wound|dressing|incision|site care"),
     ("activity", r"activit|exercise|lifestyle"),
     ("followup", r"follow|review|next visit"),
     ("warning_signs", r"warning|red flag|emergency|danger sign"),
@@ -170,18 +175,25 @@ def _section_for(line: str) -> str | None:
     stripped = line.strip()
     if not stripped or len(stripped) > 90:
         return None
-    is_heading = stripped.endswith(":") or (stripped.isupper() and len(stripped) > 3)
+    head = stripped.split(":", 1)[0].strip()
+    # "MEDICATIONS:", "WOUND CARE" or an inline heading like "NEXT REVIEW: Cardiology OPD on ..."
+    is_heading = (stripped.endswith(":") or (stripped.isupper() and len(stripped) > 3)
+                  or (":" in stripped and head.isupper() and len(head) > 3))
     if not is_heading:
         return None
     for key, pat in SECTION_PATTERNS:
-        if re.search(pat, stripped, re.I):
+        if re.search(pat, head, re.I):
             return key
     return None
 
 
-def _field(text: str, label: str) -> str:
-    m = re.search(rf"{label}\s*[:\-]\s*(.+)", text, re.I)
-    return m.group(1).strip() if m else ""
+def _field(text: str, *labels: str) -> str:
+    """First match of 'Label: value' for any of the labels (each label must start a line)."""
+    for label in labels:
+        m = re.search(rf"^\s*{label}\s*[:\-]\s*(.+)", text, re.I | re.M)
+        if m:
+            return m.group(1).strip()
+    return ""
 
 
 def _parse_date(s: str) -> str:
@@ -220,7 +232,7 @@ def parse_record_rules(text: str) -> dict:
 
     medicines = []
     for line in sections["medicines"]:
-        m = re.match(r"^\s*(\d+)[.)]\s*(.+)$", line)
+        m = re.match(r"^\s*(\d+)\s*[.)]\s*(.+)$", line)
         if not m:
             continue
         body = m.group(2)
@@ -240,18 +252,19 @@ def parse_record_rules(text: str) -> dict:
 
     warning_signs = [{"text": w, "categories": symptom_categories(w)} for w in bullets("warning_signs")]
 
-    age_sex = _field(text, "Age/Sex")
+    age_sex = _field(text, "Age/Sex", "Age")
     return {
         "hospital": next((l.strip() for l in lines if l.strip()), ""),
         "patient": {
-            "name": _field(text, "Patient Name"),
+            "name": _field(text, "Patient Name", "Name of Patient", "Name"),
             "age": (re.findall(r"\d+", age_sex) or [""])[0],
         },
-        "doctor": _field(text, "Treating Doctor"),
-        "helpline": _field(text, "Helpline") or _field(text, "Hospital Helpline"),
+        "doctor": _field(text, "Treating Doctor", "Consultant", "Doctor"),
+        "helpline": _field(text, "Hospital Helpline", "Helpline", "Emergency Contact", "Phone"),
         "diagnosis": _field(text, "Diagnosis"),
         "procedure": _field(text, "Procedure"),
-        "discharge_date": _parse_date(_field(text, "Date of Discharge")),
+        "discharge_date": _parse_date(_field(text, "Date of Discharge", "Discharge Date", "DOD")
+                                      or (re.search(r"DOD\s*:\s*(\S+)", text) or [None, ""])[1]),
         "medicines": medicines,
         "diet": bullets("diet"),
         "wound_care": bullets("wound_care"),

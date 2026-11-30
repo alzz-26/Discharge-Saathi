@@ -104,9 +104,12 @@ Use the live link or `http://localhost:8000`. Every voice step can also be typed
 | --- | --- | --- |
 | **Landing page** `/` | Use the top menu; shrink the window to phone width | Sections scroll into view; menu collapses to ☰ |
 | **Voice app** `/app` | Tap **Start**, say **"English"** | Greets you, moves to the Document step |
-| **Sample document** | Say **"sample"** | Ramesh's summary is read; 5 medicines, Metoclopramide flagged and locked |
-| **PDF upload** | Download `/api/sample.pdf`, then **📄 Upload document** | Same result as the sample |
-| **Photo / OCR** | Upload a phone photo of that PDF | Medicines still found (OCR, English + Hindi) |
+| **Sample 1: surgery (PDF)** | Tap **Sample 1** or say **"sample 1"** | Ramesh Kumar, 62; 5 medicines, Metoclopramide "as directed" flagged and locked |
+| **Sample 2: heart card (PDF)** | **Sample 2** / "sample 2" | Sunita Devi, 58; doctor abbreviations (OD, HS, 1-0-1, SOS) understood; Sorbitrate listed as "only if chest pain" |
+| **Sample 3: photo (OCR)** | **Sample 3** / "sample 3" | Mohammed Irfan, 47; a tilted, grainy phone photo read by OCR; insulin "as advised" flagged and locked |
+| **Real upload** | Download any sample with its **file** link (`/api/sample/{1,2,3}.pdf` or `.jpg`), then **📄 Upload document** | Same result as the sample button |
+| **No medicines found** | Upload any file without a medicine list | Stays on the Document step: "I couldn't find any medicines… try a clearer photo, read it aloud, or a sample" |
+| **"No" at confirm** | Say **"no"** or tap **✗ No, try another document** | Explains how to untick one medicine, or goes back to the Document step |
 | **Read it to me** | **🎙 Read it to me**, say *"Pantoprazole 40 mg one tablet before breakfast 14 days"*, then **"done"** | Plan built from speech (needs an AI key) |
 | **Confirm + explanation** | Say **"yes, correct"** | Each medicine explained aloud |
 | **Teach-back** | Answer "4th December" (wrong), then "Saturday 5th December"; then "No" to fried food | Re-explains, then "Exactly right!" |
@@ -119,7 +122,7 @@ Use the live link or `http://localhost:8000`. Every voice step can also be typed
 | **AI health** | Open `/api/ai-check` | `{"ok": true, "provider": "Gemini (...)", "seconds": ...}` |
 | **Config** | Open `/api/config` | Which voice engine and AI are active |
 
-Main API endpoints (all JSON): `POST /api/session`, `POST /api/session/{id}/language`, `POST /api/session/{id}/sample`,
+Main API endpoints (all JSON): `POST /api/session`, `POST /api/session/{id}/language`, `GET /api/samples`, `POST /api/session/{id}/sample?n=1|2|3`,
 `POST /api/session/{id}/document` (file), `POST /api/session/{id}/dictate`, `POST /api/session/{id}/confirm`,
 `GET /api/session/{id}/explain`, `GET|POST /api/session/{id}/teachback`, `POST /api/session/{id}/ask`,
 `POST /api/session/{id}/checkin`, `POST /api/transcribe` (Wispr Flow).
@@ -145,7 +148,7 @@ app/
   assistant.py    Intents, English/Hindi answers, simplification, teach-back, safety engine
   llm.py          Gemini or Claude, with model fallback and per-request status
   wispr.py        Wispr Flow API proxy
-  sample_data.py  Fictional demo discharge summary
+  sample_data.py  Three fictional demo documents (surgery PDF, heart card PDF, clinic photo)
   static/         landing.html, index.html, app.js, voice.js, styles.css
 docs/ARCHITECTURE.md   Architecture, data model, dependencies
 ```
@@ -162,7 +165,8 @@ docs/ARCHITECTURE.md   Architecture, data model, dependencies
 | `Bind for 0.0.0.0:8000 failed: port is already allocated` | Another program uses port 8000 | Stop it, or change the left side of `ports` in `docker-compose.yml` (e.g. `"8080:8000"`) |
 | Wispr Flow key not available | Wispr's API is by approved access only | Browser speech recognition fallback; Wispr Flow desktop dictation into the text box |
 | Hindi replies read in an English accent | No Hindi voice installed in the browser/OS | Use Chrome (ships Google हिन्दी voice) or install a Hindi voice in OS settings |
-| Blurry photo finds no medicines | OCR can't read it | App asks for a clearer photo; with an AI key, Gemini reads messier text |
+| Blurry photo finds no medicines | OCR can't read it | The app says no medicines were found and asks for a clearer photo, reading aloud, or a sample; with an AI key, Gemini reads messier text |
+| Empty confirm screen ("0 medicines") | A document with no medicine list reached the confirm step | Fixed: the server rejects it and the app explains what to do |
 | Start did nothing on a cold server | Buttons were wired only after config loaded | Fixed: buttons work immediately and a session is always created |
 
 ## 7. Future scope
