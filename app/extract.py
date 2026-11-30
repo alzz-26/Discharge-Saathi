@@ -267,25 +267,43 @@ def parse_record_rules(text: str) -> dict:
     }
 
 
-# ---------------------------------------------------------------- optional Claude extraction
-LLM_PROMPT = """You extract a hospital discharge summary into JSON for a patient-safety app.
-Copy values exactly as written in the document. Never invent, correct or guess a medicine,
-dose, strength, timing or duration. If something is missing or unclear, leave it empty.
+# ---------------------------------------------------------------- optional LLM extraction (Gemini or Claude)
+LLM_PROMPT = """You extract hospital discharge instructions into JSON for a patient-safety app.
+The input is either OCR text of a discharge document, or a caregiver READING THE INSTRUCTIONS
+ALOUD (speech transcript, possibly in Hindi, English or a mix of both). Today is {today}.
+Copy every value from the input. Never invent, correct or guess a medicine, dose, strength, timing
+or duration. If something is missing or unclear, leave it empty or write "as directed".
+For each medicine, write "instruction" in plain English using these phrases where they apply:
+"1 tablet" / "15 ml", "once daily", "twice daily (morning and night)", "three times daily",
+"at bedtime", "before breakfast", "before food", "after food", "only if pain or fever".
+Translate Hindi words (subah=morning, raat=night, khane ke baad=after food, khane se pehle=before
+food, ek goli=1 tablet, din=days, hafta=week) but never change a number.
 Return ONLY a JSON object with these keys:
 hospital, patient_name, patient_age, doctor, helpline, diagnosis, procedure,
-discharge_date (DD-MM-YYYY as written), medicines (list of objects with: name_with_form_and_strength,
-instruction (the full dosing/timing text), duration_text), diet (list of strings),
-wound_care (list), activity (list), followup_text (string), warning_signs (list of strings).
+discharge_date (DD-MM-YYYY), medicines (list of objects with: name_with_form_and_strength
+(e.g. "Tab. Pantoprazole 40 mg"), instruction, duration_text (e.g. "14 days")),
+diet (list of short English sentences), wound_care (list), activity (list),
+followup_date (DD-MM-YYYY, compute it if the input says "after 7 days"), followup_time (e.g. "10:00 AM"),
+followup_text (string), warning_signs (list of short English sentences).
 
-DOCUMENT:
+INPUT:
 """
 
+# Used only when the source gives no warning signs, so a spoken setup is never left without escalation.
+GENERAL_WARNING_SIGNS = [
+    "Fever above 101 F (38.3 C) (general warning sign, not from your document)",
+    "Difficulty breathing or chest pain (general warning sign)",
+    "Heavy bleeding, or pus from a wound (general warning sign)",
+    "Fainting, confusion or severe pain (general warning sign)",
+]
 
-def parse_record_llm(text: str) -> dict | None:
+
+def parse_record_llm(text: str, spoken: bool = False) -> dict | None:
     if not llm.provider():
         return None
-    raw = llm.complete("You extract hospital discharge documents into JSON. Output only JSON.",
-                       LLM_PROMPT + text, max_tokens=4000, json_mode=True)
+    prompt = LLM_PROMPT.replace("{today}", datetime.now().strftime("%d-%m-%Y")) + text
+    raw = llm.complete("You extract hospital discharge instructions into JSON. Output only JSON.",
+                       prompt, max_tokens=4000, json_mode=True)
     if not raw:
         return None
     try:
@@ -298,30 +316,34 @@ def parse_record_llm(text: str) -> dict | None:
     for m in data.get("medicines", []):
         med = build_medicine(m.get("name_with_form_and_strength", ""), m.get("instruction", ""),
                              m.get("duration_text", ""), m.get("name_with_form_and_strength", ""))
-        # Anti-hallucination: strength and dose must literally appear in the source document.
-        for value, flag in ((med["strength"], "strength not found in document"),
-                            (med["name"], "name not found in document")):
-            if value and value.lower() not in source:
-                med["flags"].append(flag)
+        # Anti-hallucination: the medicine name must appear in what was read or said.
+        first_word = (med["name"].split() or [""])[0].lower()
+        if first_word and first_word not in source:
+            med["flags"].append("name not found in source - check spelling")
+        if not spoken and med["strength"] and med["strength"].lower() not in source:
+            med["flags"].append("strength not found in document")
         medicines.append(med)
-    followup_text = data.get("followup_text", "")
-    tm = re.search(r"(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)", followup_text, re.I)
+    followup_text = data.get("followup_text", "") or ""
+    time_text = data.get("followup_time", "") or followup_text
+    tm = re.search(r"(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)", time_text, re.I)
+    warnings = [w for w in data.get("warning_signs", []) if w]
+    if not warnings:
+        warnings = GENERAL_WARNING_SIGNS
     return {
-        "hospital": data.get("hospital", ""),
-        "patient": {"name": data.get("patient_name", ""), "age": str(data.get("patient_age", ""))},
+        "hospital": data.get("hospital", "") or ("Instructions read aloud by caregiver" if spoken else ""),
+        "patient": {"name": data.get("patient_name", "") or "", "age": str(data.get("patient_age", "") or "")},
         "doctor": data.get("doctor", ""),
         "helpline": data.get("helpline", ""),
         "diagnosis": data.get("diagnosis", ""),
         "procedure": data.get("procedure", ""),
-        "discharge_date": _parse_date(data.get("discharge_date", "")),
+        "discharge_date": _parse_date(data.get("discharge_date", "") or "") or datetime.now().strftime("%Y-%m-%d"),
         "medicines": medicines,
         "diet": data.get("diet", []),
         "wound_care": data.get("wound_care", []),
         "activity": data.get("activity", []),
-        "followup": {"date": _parse_date(followup_text), "time": tm.group(1).upper() if tm else "",
-                     "place": "", "bring": "", "raw": followup_text},
-        "warning_signs": [{"text": w, "categories": symptom_categories(w)}
-                          for w in data.get("warning_signs", [])],
+        "followup": {"date": _parse_date(data.get("followup_date", "") or "") or _parse_date(followup_text),
+                     "time": tm.group(1).upper() if tm else "", "place": "", "bring": "", "raw": followup_text},
+        "warning_signs": [{"text": w, "categories": symptom_categories(w)} for w in warnings],
     }
 
 
@@ -334,5 +356,15 @@ def parse_record(text: str) -> dict:
         if ai and ai["medicines"]:
             record, method = ai, llm.provider() or "ai"
     record["extraction_method"] = method
+    record["source_text"] = text
+    return record
+
+
+def parse_spoken(text: str) -> dict | None:
+    """Instructions read aloud by a caregiver. Needs the LLM: free speech has no document layout."""
+    record = parse_record_llm(text, spoken=True)
+    if not record or not record["medicines"]:
+        return None
+    record["extraction_method"] = llm.provider() or "ai"
     record["source_text"] = text
     return record

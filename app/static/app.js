@@ -3,7 +3,7 @@
 
 const $ = id => document.getElementById(id);
 const S = { session: null, lang: 'en', stage: 'language', listening: false, busy: false,
-            teachIndex: 0, teachKey: null, teachTries: 0, awaitingCheckin: false, config: {} };
+            teachIndex: 0, teachKey: null, dictating: false, dictation: [], teachTries: 0, awaitingCheckin: false, config: {} };
 
 const T = (hi, en) => (S.lang === 'en' ? en : hi);
 const SLOT = { morning: ['सुबह', 'Morning'], afternoon: ['दोपहर', 'Afternoon'], night: ['रात', 'Night'] };
@@ -86,9 +86,11 @@ async function route(text) {
   switch (S.stage) {
     case 'language': return chooseLanguage(t);
     case 'document':
+      if (S.dictating) return addDictation(text);
       if (has(t, ['sample', 'सैंपल', 'demo', 'डेमो', 'namuna', 'नमूना'])) return loadSample();
-      return say(T('पर्चा अपलोड करने के लिए स्क्रीन पर "पर्चा अपलोड करें" दबाइए, या डेमो के लिए "सैंपल" बोलिए।',
-        'Tap "Upload document" on the screen, or say "sample" to use the demo document.'));
+      if (has(t, ['read', 'tell', 'speak', 'padh', 'पढ़', 'बोलकर', 'bolkar', 'bata', 'बता', 'sunao', 'सुन'])) return startDictation();
+      return say(T('पर्चा अपलोड कीजिए, "पढ़कर सुनाऊँगा" बोलकर पर्चा पढ़िए, या डेमो के लिए "सैंपल" बोलिए।',
+        'Upload the document, say "read it" to read the paper aloud, or say "sample" for the demo.'));
     case 'confirm':
       if (has(t, NO)) return say(T('कोई बात नहीं। जो दवा गलत है उसका निशान हटाइए, फिर "हाँ, सही है" बोलिए।',
         'No problem. Untick the medicine that is wrong, then say "yes, correct".'));
@@ -127,8 +129,8 @@ async function chooseLanguage(t) {
   if (!en && !hi) return say('कृपया "हिंदी" या "English" बोलिए। Please say Hindi or English.');
   await setLang(en ? 'en' : 'hi');
   setStage('document'); renderChips();
-  await say(T('बहुत अच्छा। अब अपना डिस्चार्ज समरी या पर्चा अपलोड कीजिए — फ़ोटो या PDF। डेमो के लिए "सैंपल" बोलिए।',
-    'Great. Now upload your discharge summary or prescription, as a photo or PDF. Or say "sample" for the demo.'));
+  await say(T('बहुत अच्छा। अब डिस्चार्ज पर्चा दीजिए: फ़ोटो या PDF अपलोड कीजिए, या "पढ़कर सुनाऊँगा" बोलकर पर्चा पढ़कर सुनाइए। डेमो के लिए "सैंपल" बोलिए।',
+    'Great. Now give me the discharge paper: upload a photo or PDF, or say "read it" and read it out to me. Say "sample" for the demo.'));
   autoListen();
 }
 
@@ -143,6 +145,40 @@ async function uploadFile(file) {
     await afterExtract();
   } catch (err) { await say(err.message, { cls: 'err' }); }
   finally { S.busy = false; setMic('idle'); }
+}
+
+// "Read it to me": a caregiver reads the paper aloud; Gemini/Claude turns the speech into the plan.
+const DONE = ['done', 'finished', "that's all", 'that is all', 'bas', 'बस', 'ho gaya', 'हो गया', 'khatam', 'ख़त्म', 'खत्म'];
+
+async function startDictation() {
+  S.dictating = true; S.dictation = [];
+  renderActions();
+  await say(T('ठीक है, पर्चा पढ़कर सुनाइए। हर दवा का नाम, डोज़, कब लेनी है और कितने दिन। साथ में अगली विज़िट और खाने-पीने के निर्देश भी। जब पूरा हो जाए तो "बस" बोलिए।',
+    'Okay, read the paper to me. For each medicine: name, dose, when to take it and for how many days. Then the next visit and any food instructions. Say "done" when you finish.'));
+  autoListen();
+}
+
+async function addDictation(text) {
+  const t = text.toLowerCase().trim();
+  const isDone = has(t, DONE) && t.split(/\s+/).length <= 4;
+  if (!isDone) {
+    S.dictation.push(text);
+    $('interim').textContent = T(`${S.dictation.length} हिस्से सुन लिए। आगे पढ़िए, या "बस" बोलिए।`,
+      `Got ${S.dictation.length} part(s). Keep reading, or say "done".`);
+    autoListen();
+    return;
+  }
+  if (!S.dictation.length) return say(T('अभी तक कुछ नहीं सुना। पर्चा पढ़िए।', "I haven't heard any instructions yet. Please read the paper."));
+  S.dictating = false;
+  await say(T('समझ रहा हूँ…', 'Working it out…'));
+  try {
+    S.session = await api(`/api/session/${S.session.id}/dictate`, { method: 'POST', body: JSON.stringify({ text: S.dictation.join('. ') }) });
+    await afterExtract();
+  } catch (err) {
+    S.dictation = [];
+    renderActions();
+    await say(err.message, { cls: 'err' });
+  }
 }
 
 async function loadSample() {
@@ -251,7 +287,12 @@ function renderActions() {
     a.append(btn('हिंदी', () => handle('हिंदी')), btn('English', () => handle('English')));
   } else if (S.stage === 'document') {
     a.hidden = false;
+    if (S.dictating) {
+      a.append(btn(T('✔ बस, पूरा हो गया', '✔ Done reading'), () => handle(T('बस', 'done')), 'primary'));
+      return;
+    }
     a.append(btn(T('📄 पर्चा अपलोड करें', '📄 Upload document'), () => $('fileInput').click(), 'primary'),
+      btn(T('🎙 पढ़कर सुनाऊँ', '🎙 Read it to me'), () => handle(T('पढ़कर सुनाऊँगा', 'read it'))),
       btn(T('डेमो सैंपल', 'Use demo sample'), () => handle(T('सैंपल', 'sample'))));
     const link = document.createElement('a');
     link.href = '/api/sample.pdf'; link.target = '_blank'; link.className = 'link';
@@ -357,6 +398,9 @@ function fmtDate(iso) {
 // ------------------------------------------------------------------ language
 async function setLang(lang) {
   S.lang = lang;
+  // A slow (cold) server may not have created the session yet when the language is chosen.
+  if (!S.session && S.stage !== 'language') S.session = await api('/api/session', { method: 'POST' });
+  if (!S.session && S.stage === 'language' && !$('chat').hidden) S.session = await api('/api/session', { method: 'POST' });
   if (S.session) {
     S.session = await api(`/api/session/${S.session.id}/language`, { method: 'POST', body: JSON.stringify({ lang }) });
     // Switching language later keeps the current step.

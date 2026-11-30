@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import assistant, llm, wispr
-from .extract import extract_text, parse_record
+from .extract import extract_text, parse_record, parse_spoken
 from .sample_data import SAMPLE_DISCHARGE_TEXT
 
 STATIC = Path(__file__).parent / "static"
@@ -112,8 +112,8 @@ def set_language(sid: str, body: LangIn) -> dict:
 
 
 # ---------------------------------------------------------------- documents
-def _load_record(s: dict, text: str, method: str) -> dict:
-    record = parse_record(text)
+def _load_record(s: dict, text: str, method: str, record: dict | None = None) -> dict:
+    record = record or parse_record(text)
     record["text_method"] = method
     s["record"] = record
     s["stage"] = "confirm"
@@ -134,6 +134,23 @@ async def upload_document(sid: str, file: UploadFile = File(...)) -> dict:
     if len(text.strip()) < 30:
         raise HTTPException(422, "I could not read this document clearly. Please upload a clearer photo.")
     return _load_record(s, text, method)
+
+
+@app.post("/api/session/{sid}/dictate")
+def dictate(sid: str, body: TextIn) -> dict:
+    """"Read it to me": the caregiver reads the discharge paper aloud; the AI structures the speech."""
+    s = _session(sid)
+    text = body.text.strip()
+    if len(text) < 15:
+        raise HTTPException(400, "Please read out the medicines, their doses and timings.")
+    if not llm.provider():
+        raise HTTPException(503, "Reading spoken instructions needs the AI key (GEMINI_API_KEY). "
+                                 "Please upload a photo or PDF instead, or use the sample.")
+    record = parse_spoken(text)
+    if not record:
+        raise HTTPException(422, "I could not find any medicines in what you said. Please try again, "
+                                 "one medicine at a time: name, dose, when, and for how many days.")
+    return _load_record(s, text, "dictation", record)
 
 
 @app.post("/api/session/{sid}/sample")

@@ -34,7 +34,8 @@ Without a key the UI shows "key not set" for that feature and keeps working.
 ## The 2-minute demo flow
 
 1. **Open `/app`, tap Start, choose a language by voice.** "English" or "Hindi".
-2. **Upload the discharge summary** (PDF or photo), or say **"सैंपल"** to load the fictional demo patient,
+2. **Give it the discharge paper by voice or upload.** Say **"read it"** and read the paper aloud (Gemini/Claude
+   turns the speech into the plan; needs an AI key), or upload a PDF/photo, or say **"sample"** for the fictional demo patient,
    Ramesh Kumar (62, gallbladder surgery). A printable sample PDF is at `/api/sample.pdf`.
 3. **Confirm.** The app reads back what it found: 5 medicines, 4 clear. The 5th
    (*"Metoclopramide 10 mg – as directed"*) has no dose or timing, so it is **flagged and blocked**
