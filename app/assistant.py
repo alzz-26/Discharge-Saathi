@@ -98,7 +98,7 @@ def med_sentence(m: dict, lang: str) -> str:
         food = {"before": "खाने से पहले", "after": "खाने के बाद"}.get(m.get("food", ""), "")
         if m.get("form", "").lower().startswith("sy") and slots == ["night"]:
             when = "रात को सोते समय"
-        parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") else med_label(m), when, food]
+        parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") and m["dose"] != m["strength"] else med_label(m), when, food]
         s = ", ".join(p for p in parts if p)
         if m.get("prn"):
             s += " — सिर्फ़ दर्द या बुखार होने पर"
@@ -107,7 +107,7 @@ def med_sentence(m: dict, lang: str) -> str:
         return s + "।"
     when = " and ".join(EN_SLOT[s] for s in slots)
     food = {"before": "before food", "after": "after food"}.get(m.get("food", ""), "")
-    parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") else med_label(m), when, food]
+    parts = [f"{med_label(m)}: {m['dose']}" if m.get("dose") and m["dose"] != m["strength"] else med_label(m), when, food]
     s = ", ".join(p for p in parts if p)
     if m.get("prn"):
         s += " - only if you have pain or fever"
@@ -188,7 +188,8 @@ def answer_medicines(record: dict, text: str, lang: str, taken: dict) -> str:
                     "after": "खाने के बाद" if lang == "hi" else "after food"}.get(m["food"], "")
             extra = (" (सिर्फ़ दर्द या बुखार हो तो)" if lang == "hi" else " (only if pain or fever)") if m["prn"] else ""
             tick = (" — ले ली ✓" if lang == "hi" else " - taken ✓") if done else ""
-            names.append(f"{med_label(m)} {m['dose']} {food}{extra}{tick}".replace("  ", " "))
+            dose = "" if m["dose"] == m["strength"] else m["dose"]
+            names.append(f"{med_label(m)} {dose} {food}{extra}{tick}".replace("  ", " ").replace(" ;", ";"))
         label = HI_SLOT[s] if lang == "hi" else EN_SLOT[s].capitalize()
         lines.append(f"{label}: " + "; ".join(names))
     if not lines:
@@ -392,8 +393,19 @@ def answer_with_llm(record: dict, question: str, lang: str) -> str | None:
     return llm.complete(system, user, max_tokens=600)
 
 
+# Questions that need judgement ("is it okay to drink tea with my tablets?") go to the LLM first,
+# grounded in the verified record. Fixed lookups (schedule, next visit, doses taken) stay rule-based.
+NUANCED = ["can i", "is it ok", "is it okay", "should i", "what if", "why", "how long", "is it safe",
+           "kya main", "kya mai", "kya me ", "kyun", "kyon", "kya ye", "kya yeh", "chalega",
+           "क्या मैं", "क्या मै", "क्यों", "चलेगा", "क्या यह", "क्या ये", "ठीक है क्या"]
+
+
 def respond(record: dict, text: str, lang: str, taken: dict) -> dict:
     intent = detect_intent(text)
+    if intent in ("medicines", "diet", "activity", "wound", "unknown") and _has(text.lower(), NUANCED):
+        ai = answer_with_llm(record, text, lang)
+        if ai:
+            return {"intent": "ai", "reply": ai}
     if intent == "symptom":
         res = check_symptoms(record, text, lang)
         if res["level"] != "ok":
