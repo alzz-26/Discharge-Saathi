@@ -68,8 +68,8 @@ Discharge Saathi turns the patient's own discharge paper into a **spoken convers
 
 ### With Docker (recommended)
 ```bash
-git clone https://github.com/alzz-26/Scaler-Wispr.git
-cd Scaler-Wispr
+git clone https://github.com/alzz-26/Discharge-Saathi.git
+cd Discharge-Saathi
 docker compose up --build
 ```
 Open **http://localhost:8000** in Chrome. No keys are needed: voice uses the browser's speech recognition and answers come
