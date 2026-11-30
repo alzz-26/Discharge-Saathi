@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import assistant, llm, wispr
-from .extract import extract_text, parse_record, parse_spoken
+from .extract import extract_text, looks_like_lab_report, parse_record, parse_spoken
 from .sample_data import SAMPLES
 
 STATIC = Path(__file__).parent / "static"
@@ -135,6 +135,9 @@ def set_language(sid: str, body: LangIn) -> dict:
 
 # ---------------------------------------------------------------- documents
 def _load_record(s: dict, text: str, method: str, record: dict | None = None) -> dict:
+    if record is None and looks_like_lab_report(text):
+        # A blood-test report has results, not instructions: say so instead of "no medicines".
+        raise HTTPException(422, "LAB_REPORT")
     record = record or parse_record(text)
     if not record["medicines"]:
         # Never show an empty confirm screen: tell the patient what to do instead.

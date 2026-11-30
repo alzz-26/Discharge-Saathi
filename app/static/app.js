@@ -249,6 +249,12 @@ function sampleNumber(t) {
 
 // When a document gives no medicines, say so clearly and keep the patient on the Document step.
 async function sayExtractError(err) {
+  if (err.message === 'LAB_REPORT') {
+    setStage('document');
+    await say(T('यह एक लैब टेस्ट रिपोर्ट लगती है — इसमें जांच के नतीजे हैं, दवाइयां या डिस्चार्ज निर्देश नहीं। कृपया अस्पताल का डिस्चार्ज समरी या डॉक्टर का पर्चा दीजिए, या कोई सैंपल आज़माइए।',
+      'This looks like a lab test report: it has test results, not medicines or discharge instructions. Please upload the hospital discharge summary or the doctor\'s prescription, or try one of the samples.'), { cls: 'warn' });
+    return;
+  }
   if (err.message === 'NO_MEDICINES') {
     setStage('document');
     await say(T('इस पर्चे में मुझे कोई दवा नहीं मिली। कृपया दवाइयों वाले हिस्से की साफ़ फ़ोटो लीजिए, कोई दूसरी फ़ाइल चुनिए, "पढ़कर सुनाऊँगा" बोलिए, या कोई सैंपल आज़माइए।',

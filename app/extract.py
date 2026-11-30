@@ -48,10 +48,12 @@ def extract_text(filename: str, data: bytes) -> tuple[str, str]:
 
         doc = fitz.open(stream=data, filetype="pdf")
         text = "\n".join(page.get_text() for page in doc)
-        if len(text.strip()) > 40:
+        # Some PDFs (many lab reports) embed fonts without readable characters: treat those like scans.
+        readable = sum(ch.isascii() and ch.isalnum() for ch in text)
+        if readable > 80 and readable / max(1, len(text.strip())) > 0.4:
             return text, "pdf-text"
-        # Scanned PDF: render pages and OCR them.
-        images = [page.get_pixmap(dpi=200).tobytes("png") for page in doc]
+        # Scanned or unreadable PDF: render pages (max 6) and OCR them.
+        images = [page.get_pixmap(dpi=200).tobytes("png") for page in list(doc)[:6]]
         return "\n".join(_ocr(img) for img in images), "pdf-ocr"
     if name.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")):
         return _ocr(data), "image-ocr"
@@ -69,6 +71,9 @@ def _ocr(image_bytes: bytes) -> str:
     img = ImageOps.grayscale(Image.open(io.BytesIO(image_bytes)))
     try:
         return pytesseract.image_to_string(img, lang="eng+hin")
+    except pytesseract.TesseractNotFoundError as exc:
+        raise ValueError("Photo reading (OCR) isn't available on this server. Please upload a typed PDF, "
+                         "or read the paper aloud with \"Read it to me\".") from exc
     except pytesseract.TesseractError:
         return pytesseract.image_to_string(img, lang="eng")
 
@@ -381,3 +386,16 @@ def parse_spoken(text: str) -> dict | None:
     record["extraction_method"] = llm.provider() or "ai"
     record["source_text"] = text
     return record
+
+
+LAB_MARKERS = ["test report", "ref. interval", "reference interval", "biological ref", "lab no", "specimen",
+               "sample collected", "collected at", "reported", "test name", "pathlab", "units"]
+DISCHARGE_MARKERS = ["discharge", "medication", "prescri", "rx", "follow-up", "follow up", "tab.", "tab ", "syp"]
+
+
+def looks_like_lab_report(text: str) -> bool:
+    """A lab/blood-test report (results and reference ranges), not a discharge summary or prescription."""
+    t = text.lower()
+    lab = sum(m in t for m in LAB_MARKERS)
+    discharge = sum(m in t for m in DISCHARGE_MARKERS)
+    return lab >= 3 and discharge <= 1
