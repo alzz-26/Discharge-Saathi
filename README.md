@@ -10,6 +10,8 @@ Built for the **Scaler × Wispr Flow "India Runs on Voice" hackathon** · Theme:
 ### 🔗 Live demo: **https://discharge-saathi.onrender.com**
 Open it in **Chrome** and allow the microphone. The free server sleeps when idle, so the first load can take up to a minute.
 
+> Demo Video: **https://youtu.be/nxDxkMI1X1I**
+
 ---
 
 ## 1. The story
